@@ -1,0 +1,27 @@
+# Normalize line endings: Windows (CRLF) working copies, LF in repo.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.jar binary
+*.apk binary
+*.aar binary
+*.so binary
+*.dll binary
+*.exe binary
+*.ogg binary
+*.mp3 binary
+*.wav binary
+*.flac binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.eot binary
+*.sqlite binary
+*.db binary
