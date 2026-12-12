@@ -8,6 +8,8 @@ package com.metrolist.music.wallpaper
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RuntimeShader
+import kotlin.random.Random
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlin.math.exp
 import timber.log.Timber
 
 /**
@@ -53,9 +56,13 @@ class MetrolistWallpaperService : WallpaperService() {
     private inner class RingEngine : Engine() {
 
         private val paint = Paint()
+        private val strobePaint = Paint()
 
         /** One compiled shader per ring. `null` until [compileRings] succeeds. */
         private var rings: List<HomeRingShader.Ring>? = null
+
+        /** One compiled shader shared by all strobe flashes. */
+        private var strobeShader: RuntimeShader? = null
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -68,6 +75,13 @@ class MetrolistWallpaperService : WallpaperService() {
         private var ringAlpha = 0f
         private var lastFrameMs = 0L
         private var lastAdvanceNs = 0L
+
+        /** Extra effects, faded independently of the ring shader. */
+        private var strobeAlpha = 0f
+        private var strobeIndex = 0
+        private var strobeDirection = 1
+        private var lastSnareCount = 0L
+        private var lastPatternCheckMs = 0L
 
         private var frameCount = 0
         private var hardwareCanvasSeen = false
@@ -170,6 +184,8 @@ class MetrolistWallpaperService : WallpaperService() {
             HomeRingAudioState.clearPlayback()
             HomeRingColorSource.clear()
             ringAlpha = 0f
+            strobeAlpha = 0f
+            lastSnareCount = 0L
             lastFrameMs = 0L
             lastAdvanceNs = 0L
         }
@@ -188,6 +204,14 @@ class MetrolistWallpaperService : WallpaperService() {
                 // A SkSL compile error throws here, at construction — not at draw time.
                 // Never let this kill the wallpaper service.
                 Timber.tag(TAG).e(e, "Ring shader compile failed; drawing plain background")
+                null
+            }
+            strobeShader = try {
+                val s = HomeStrobeShader.compile()
+                Timber.tag(TAG).i("Strobe shader compiled OK")
+                s
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Strobe shader compile failed; strobes disabled")
                 null
             }
         }
@@ -254,13 +278,16 @@ class MetrolistWallpaperService : WallpaperService() {
             if (frameCount == FRAME_REPORT_INTERVAL) {
                 Timber.tag(TAG).d(
                     "PROBE frames=$frameCount hw=$hardwareCanvasSeen rings=${rings?.size ?: 0} " +
+                        "strobeShader=${strobeShader != null} " +
                         "alpha=${"%.2f".format(ringAlpha)} " +
+                        "strobe=${"%.2f".format(strobeAlpha)} " +
                         "playing=${HomeRingAudioState.isPlaying} " +
                         "session=${HomeRingAudioState.audioSessionId} " +
                         "sessionValid=${HomeRingAudioState.audioSessionValid} " +
                         "gate=${HomeRingSettings.debugWidgetOn} " +
                         "active=${HomeRingAudioState.isActive()} " +
                         "bass=${CoverBassPulse.smoothedBass} " +
+                        "snare=${CoverBassPulse.snareCount}/${CoverBassPulse.snareEnv} " +
                         "color=${Integer.toHexString(HomeRingColorSource.color)} " +
                         "hotspot=${HomeRingSettings.hotspotMult} " +
                         "peak=${HomeRingSettings.peak} " +
@@ -274,10 +301,13 @@ class MetrolistWallpaperService : WallpaperService() {
             // Background. Pure black per spec §8.3 — on AMOLED those pixels are simply off.
             canvas.drawColor(Color.BLACK)
 
+            val driven = driveAudio() ?: return
+            val width = canvas.width
+            val height = canvas.height
+
             val activeRings = rings
             if (!hardware || activeRings == null) return
 
-            val driven = driveAudio() ?: return
             val density = resources.displayMetrics.density
             for (ring in activeRings) {
                 ring.draw(
@@ -301,6 +331,47 @@ class MetrolistWallpaperService : WallpaperService() {
                     )
                 }
             }
+
+            // Strobes paint last so they pop on top of the rings, like a camera flash
+            // in the gaps between widgets.
+            drawStrobes(canvas, driven, width, height)
+        }
+
+        /**
+         * One powerful AGSL glow flash per snare onset, at a rotating gap position.
+         * Multiple anchors exist so repeated hits do not strobe the same spot; only one
+         * is lit at a time. Peak alpha is capped in [HomeRingSettings.strobeAlpha].
+         */
+        private fun drawStrobes(canvas: Canvas, frame: FrameInput, width: Int, height: Int) {
+            if (
+                !HomeRingSettings.strobeEnabled ||
+                frame.strobeAlpha <= ALPHA_EPSILON ||
+                strobeShader == null
+            ) return
+            val anchor = HomeEffects.STROBE_ANCHORS[strobeIndex % HomeEffects.STROBE_ANCHORS.size]
+            // Falloff scale for the shader core/bloom (~4% of short side = ~43px on 1080).
+            val falloffRadius = minOf(width, height) * 0.04f
+            val cx = anchor.first * width
+            val cy = anchor.second * height
+            val a = (frame.strobeAlpha * HomeRingSettings.strobeAlpha).coerceIn(0f, 1f)
+            // Draw over the full canvas: the geometry edge then coincides with the
+            // display edge, so no interior rectangle line can ever be visible. The
+            // shader additionally fades alpha to exactly 0 at radiusPx*18.
+            HomeStrobeShader.draw(
+                shader = strobeShader,
+                canvas = canvas,
+                paint = strobePaint,
+                left = 0f,
+                top = 0f,
+                right = width.toFloat(),
+                bottom = height.toFloat(),
+                centerX = cx,
+                centerY = cy,
+                radiusPx = falloffRadius,
+                alpha = a,
+                intensity = 6.0f,
+                color = Color.WHITE,
+            )
         }
 
         /**
@@ -362,8 +433,38 @@ class MetrolistWallpaperService : WallpaperService() {
             val nowMs = SystemClock.uptimeMillis()
             val dtMs = if (lastFrameMs == 0L) 0f else (nowMs - lastFrameMs).toFloat()
             lastFrameMs = nowMs
+
+            val snareCount = CoverBassPulse.snareCount
+            // Every 5 seconds, roll the dice: 25% reverse direction, 25% horizontal flip,
+            // 50% stay on the current pattern.
+            val nowRealtime = SystemClock.elapsedRealtime()
+            if (nowRealtime - lastPatternCheckMs >= 5000) {
+                lastPatternCheckMs = nowRealtime
+                val roll = Random.nextFloat()
+                if (roll < 0.25f) {
+                    strobeDirection = -strobeDirection
+                } else if (roll < 0.50f) {
+                    // Horizontal flip: anchors are paired left-right (0↔1, 2↔3, 4↔5),
+                    // so XOR 1 mirrors the current position across the centre line.
+                    strobeIndex = strobeIndex xor 1
+                }
+                // Keep the index in bounds after any mutation.
+                val size = HomeEffects.STROBE_ANCHORS.size
+                strobeIndex = ((strobeIndex % size) + size) % size
+            }
+            if (audioActive && HomeRingSettings.strobeEnabled && snareCount != lastSnareCount) {
+                // The detector already enforces a 100 ms refractory period; do not
+                // stack flashes if the wallpaper missed a frame.
+                strobeAlpha = 1f
+                val size = HomeEffects.STROBE_ANCHORS.size
+                strobeIndex = ((strobeIndex + strobeDirection) % size + size) % size
+            }
+            lastSnareCount = snareCount
+            strobeAlpha *= exp(-dtMs / STROBE_RELEASE_MS)
+
             ringAlpha += (target - ringAlpha) * (dtMs / FADE_MS).coerceIn(0f, 1f)
-            if (ringAlpha < ALPHA_EPSILON && target == 0f) {
+            if (ringAlpha < ALPHA_EPSILON && target == 0f && strobeAlpha < ALPHA_EPSILON
+            ) {
                 HomeRingColorSource.clear()
                 return null
             }
@@ -383,6 +484,7 @@ class MetrolistWallpaperService : WallpaperService() {
                 color = HomeRingColorSource.color,
                 timeSeconds = timeSeconds,
                 hotspotMult = HomeRingSettings.hotspotMult,
+                strobeAlpha = strobeAlpha,
             )
         }
     }
@@ -414,6 +516,8 @@ class MetrolistWallpaperService : WallpaperService() {
         /** Below this the ring is indistinguishable from black; skip the draw entirely. */
         const val ALPHA_EPSILON = 0.004f
 
+        const val STROBE_RELEASE_MS = 80f
+
     }
 }
 
@@ -424,4 +528,5 @@ private data class FrameInput(
     val color: Int,
     val timeSeconds: Float,
     val hotspotMult: Float,
+    val strobeAlpha: Float,
 )

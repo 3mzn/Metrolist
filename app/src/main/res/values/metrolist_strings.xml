@@ -1256,5 +1256,14 @@
     <string name="home_ring_stroke_nothing">Nothing X (left)</string>
     <string name="home_ring_stroke_claude">Claude (right)</string>
     <string name="home_ring_stroke_brave">Brave search (bottom)</string>
+    <string name="home_ring_strobe">Snare strobes</string>
+    <string name="home_ring_strobe_desc">Short white flashes in the gaps between widgets when a snare hits. Off by default.</string>
+    <string name="home_ring_strobe_intensity">Strobe brightness</string>
+    <string name="home_ring_strobe_low">Subtle</string>
+    <string name="home_ring_strobe_medium">Medium</string>
+    <string name="home_ring_strobe_high">Bright</string>
+    <string name="home_ring_strobe_warning">Flashing lights can trigger seizures. Strobes are capped by the refractory period below.</string>
+    <string name="home_ring_strobe_refractory">Minimum time between flashes</string>
+    <string name="home_ring_strobe_refractory_desc">Lower = more flashes per second; higher = fewer flashes</string>
     <string name="audio_offload_disabled_by_home_ring">Off while the home screen ring visualizer is on — offload bypasses the audio the rings react to</string>
 </resources>

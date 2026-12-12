@@ -88,6 +88,11 @@ val HomeRingEnabledKey = booleanPreferencesKey("homeRingEnabled")
 val HomeRingHotspotKey = floatPreferencesKey("homeRingHotspot")
 val HomeRingIntensityKey = stringPreferencesKey("homeRingIntensity")
 
+/** Wallpaper extras: snares flash short white strobes. */
+val HomeRingStrobeEnabledKey = booleanPreferencesKey("homeRingStrobeEnabled")
+val HomeRingStrobeIntensityKey = floatPreferencesKey("homeRingStrobeIntensity")
+val HomeRingStrobeRefractoryKey = longPreferencesKey("homeRingStrobeRefractory")
+
 /**
  * Which rings get the MiniPlayer's crisp core stroke over the glow, by
  * [HomeRingGeometry.id]. **Default empty** — the soft glow alone is the better look at

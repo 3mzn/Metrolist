@@ -10,7 +10,11 @@ import com.metrolist.music.constants.BorderGlowIntensity
 import com.metrolist.music.constants.HomeRingEnabledKey
 import com.metrolist.music.constants.HomeRingHotspotKey
 import com.metrolist.music.constants.HomeRingIntensityKey
+import com.metrolist.music.constants.HomeRingStrobeEnabledKey
+import com.metrolist.music.constants.HomeRingStrobeIntensityKey
+import com.metrolist.music.constants.HomeRingStrobeRefractoryKey
 import com.metrolist.music.constants.HomeRingStrokeRingsKey
+import com.metrolist.music.ui.player.CoverBassPulse
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.widget.PartnerWidgetManager
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +40,9 @@ object HomeRingSettings {
 
     /** Mirrors the MiniPlayer's slider default so the wallpaper looks familiar out of the box. */
     const val DEFAULT_HOTSPOT = 10f
+
+    /** Subtle/medium/bright strobe peaks; the high value is still only 0.6 alpha. */
+    const val DEFAULT_STROBE_ALPHA = 0.4f
 
     @Volatile
     var hotspotMult: Float = DEFAULT_HOTSPOT
@@ -69,6 +76,16 @@ object HomeRingSettings {
      */
     @Volatile
     var strokeRings: Set<String> = emptySet()
+        private set
+
+    /** Snare strobes are photosensitive by nature: off until the user opts in. */
+    @Volatile
+    var strobeEnabled: Boolean = false
+        private set
+
+    /** Peak strobe alpha. Kept low on purpose; flashes are small and brief. */
+    @Volatile
+    var strobeAlpha: Float = DEFAULT_STROBE_ALPHA
         private set
 
     /** True when [ringId] should draw the crisp stroke. */
@@ -106,15 +123,18 @@ object HomeRingSettings {
                     debugWidgetOn = prefs[PartnerWidgetManager.WIDGET_UI_DEBUG_TEST_KEY] ?: false
                     enabled = prefs[HomeRingEnabledKey] ?: false
                     strokeRings = prefs[HomeRingStrokeRingsKey] ?: emptySet()
+                    strobeEnabled = prefs[HomeRingStrobeEnabledKey] ?: false
+                    strobeAlpha = prefs[HomeRingStrobeIntensityKey] ?: DEFAULT_STROBE_ALPHA
+                    CoverBassPulse.strobeRefractoryMs = prefs[HomeRingStrobeRefractoryKey] ?: CoverBassPulse.DEFAULT_STROBE_REFRACTORY_MS
 
                     // Log only on an actual change. DataStore emits for every write to the
                     // store, and this collector is the wallpaper's only proof that a setting
                     // change actually reached the render loop.
                     val snapshot = "$hotspotMult/$rawIntensity/$peak/$debugWidgetOn/" +
-                        strokeRings.sorted().joinToString(",")
+                        strokeRings.sorted().joinToString(",") + "/$strobeEnabled/$strobeAlpha/${CoverBassPulse.strobeRefractoryMs}"
                     if (snapshot != lastSnapshot) {
                         lastSnapshot = snapshot
-                        android.util.Log.i(TAG, "settings -> hotspot=$hotspotMult peak=$peak gate=$debugWidgetOn stroke=[${strokeRings.sorted().joinToString(",")}] rawIntensity=$rawIntensity")
+                        android.util.Log.i(TAG, "settings -> hotspot=$hotspotMult peak=$peak gate=$debugWidgetOn stroke=[${strokeRings.sorted().joinToString(",")}] rawIntensity=$rawIntensity strobe=$strobeEnabled/$strobeAlpha/${CoverBassPulse.strobeRefractoryMs}")
                     }
                 }
             }.onFailure {

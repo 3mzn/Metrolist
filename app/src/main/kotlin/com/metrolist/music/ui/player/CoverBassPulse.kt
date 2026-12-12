@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import com.metrolist.music.constants.CoverPulseIntensity
 import timber.log.Timber
+import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.sqrt
 
@@ -33,6 +34,37 @@ import kotlin.math.sqrt
  */
 object CoverBassPulse {
     private const val TAG = "CoverBassPulse"
+
+    private const val SNARE_BODY_LOW_HZ = 150
+    private const val SNARE_BODY_HIGH_HZ = 250
+    private const val SNARE_CRACK_LOW_HZ = 2000
+    private const val SNARE_CRACK_HIGH_HZ = 4000
+
+    /** Default minimum milliseconds between strobe flashes (~10 flashes/s photosensitivity cap). */
+    const val DEFAULT_STROBE_REFRACTORY_MS = 100L
+    private const val SNARE_ONSET_THRESHOLD = 0.5f
+    private const val SNARE_REARM_THRESHOLD = 0.2f
+
+    /**
+     * Minimum milliseconds between strobe flashes. Written by the wallpaper settings
+     * collector (`HomeRingSettings`) and read on the Visualizer callback thread, hence
+     * `@Volatile`. Lives here so `ui.player` never depends on `wallpaper`.
+     */
+    @Volatile
+    var strobeRefractoryMs: Long = DEFAULT_STROBE_REFRACTORY_MS
+
+    // Fixed noise floors in normalised 8-bit FFT units. The kick detector divides by a
+    // baseline because it tracks sustained bass; an onset detector instead needs an
+    // absolute gate so quiet passages are not amplified into false positives.
+    private const val SNARE_FLUX_GATE = 0.02f
+    private const val SNARE_BODY_GATE = 0.05f
+    private const val SNARE_CRACK_GATE = 0.04f
+
+    private const val SNARE_FOLLOW_ATTACK_MS = 30f
+    private const val SNARE_FOLLOW_RELEASE_MS = 150f
+    private const val SNARE_BASELINE_FALL_MS = 400f
+    private const val SNARE_BASELINE_RISE_MS = 2000f
+    private const val SNARE_RELEASE_MS = 200f
 
     /** Smoothed bass 0..1. Frozen when the Visualizer is released. */
     var smoothedBass by mutableFloatStateOf(0f)
@@ -56,6 +88,34 @@ object CoverBassPulse {
     var onsetCount by mutableLongStateOf(0L)
         private set
 
+    // Snare/hi-hat signals for the live wallpaper's strobes and starfield. Snare body is
+    // 150-250 Hz (iZotope EQ cheat sheet; Ali Jamieson's breakbeat spectra), crack is
+    // 2-4 kHz (iZotope: 2-3.5 kHz attack; tonal.fm: wire snap 2-10 kHz), and hat shimmer
+    // is 6-12 kHz (Vitric: 3-15 kHz; Musical U: extend to 10-17 kHz). A hat has no
+    // 150-250 Hz body, which is what separates it from a snare here.
+    var snareEnv by mutableFloatStateOf(0f)
+        private set
+    var snareCount by mutableLongStateOf(0L)
+        private set
+
+    /** Debug-only signals, written on the capture thread and read by logcat. */
+    @Volatile
+    var snareDebugFlux: Float = 0f
+        private set
+
+    @Volatile
+    var snareDebugBaseline: Float = 0f
+        private set
+
+    @Volatile
+    var snareDebugTarget: Float = 0f
+        private set
+
+    /** Number of onFft callbacks received; resets on reset(). */
+    @Volatile
+    var captureCount: Int = 0
+        private set
+
     private var visualizer: Visualizer? = null
     private var lastCaptureMs: Long = 0L
 
@@ -70,6 +130,15 @@ object CoverBassPulse {
     private var kickTarget = 0f
     private var onsetArmed = true
     private var wasStalled = false
+
+    private var magnitudes = FloatArray(0)
+    private var previousMagnitudes = FloatArray(0)
+    private var snareFollow = 0f
+    private var snareBaseline = 0f
+    private var snareTarget = 0f
+    private var snareArmed = true
+    private var snareLastCaptureMs = 0L
+    private var lastSnareMs = 0L
 
     /**
      * Owner token (the initiating item's media id). The Visualizer is a
@@ -154,6 +223,19 @@ object CoverBassPulse {
         wasStalled = false
         kickTarget = 0f
         lastCaptureMs = 0L
+        snareEnv = 0f
+        snareCount = 0L
+        snareDebugFlux = 0f
+        snareDebugBaseline = 0f
+        snareDebugTarget = 0f
+        snareFollow = 0f
+        snareBaseline = 0f
+        snareTarget = 0f
+        snareArmed = true
+        snareLastCaptureMs = 0L
+        lastSnareMs = 0L
+        magnitudes.fill(0f)
+        previousMagnitudes.fill(0f)
     }
 
     /**
@@ -199,7 +281,7 @@ object CoverBassPulse {
                         fft: ByteArray,
                         samplingRate: Int,
                     ) {
-                        onFft(fft)
+                        onFft(fft, samplingRate)
                     }
                 },
                 Visualizer.getMaxCaptureRate(),
@@ -267,6 +349,9 @@ object CoverBassPulse {
         kickEnv = maxOf(kickTarget, kickEnv * exp(-dtMs / 250f))
         onsetEnv *= exp(-dtMs / 200f)
         smoothedBass = (kickEnv * 0.9f + baseline * 0.1f).coerceIn(0f, 1f)
+        // Same display-rate re-sampling for the wallpaper's extra signals. The
+        // onset itself snaps in onFft; only the release glide lives here.
+        snareEnv *= exp(-dtMs / SNARE_RELEASE_MS)
     }
 
     /** Releases only if [requester] owns the live capture; else no-op. */
@@ -277,7 +362,7 @@ object CoverBassPulse {
     /** Milliseconds since the last FFT capture (huge if none yet). */
     fun feedAgeMs(): Long = SystemClock.elapsedRealtime() - lastCaptureMs
 
-    private fun onFft(fft: ByteArray) {
+    private fun onFft(fft: ByteArray, samplingRate: Int) {
         val raw = kickBand(fft)
         val now = SystemClock.elapsedRealtime()
         if (lastCaptureMs == 0L) {
@@ -328,7 +413,115 @@ object CoverBassPulse {
             // owns the release glide, so single noisy frames can't chatter.
             if (kickTarget > kickEnv) kickEnv = kickTarget
         }
+        captureCount++
+        analyzeSnare(fft, samplingRate, now)
         lastCaptureMs = now
+    }
+
+    /**
+     * Snare onset detector: half-wave-rectified spectral flux over the snare's
+     * 2-4 kHz crack band, gated by 150-250 Hz body energy so hats (which have
+     * no body) cannot trigger it. The flux is thresholded against a rolling
+     * mean — the online, one-pole form of the adaptive-threshold peak picking
+     * described by Dixon (DAFx 2006) and Böck et al. (DAFx 2013) — then peak
+     * picked with hysteresis and a 100 ms refractory period.
+     *
+     * FFT layout is the Android `Visualizer` contract: `fft[2k]`/`fft[2k+1]`
+     * are the signed real/imaginary bytes of bin k, and bin k is `k·Fs/n`
+     * Hz. Using the callback's sampling rate avoids assuming 44.1 kHz.
+     */
+    private fun analyzeSnare(fft: ByteArray, samplingRate: Int, now: Long) {
+        val bins = fft.size / 2
+        // Android's Visualizer callback rate is in milli-Hz on some devices even
+        // though the docs describe Hz. Normalise both forms: >100 kHz is clearly mHz.
+        val rateHz = if (samplingRate > 100_000) samplingRate / 1000 else samplingRate
+        if (bins < 8 || rateHz <= 0) return
+        if (magnitudes.size != bins) {
+            magnitudes = FloatArray(bins)
+            previousMagnitudes = FloatArray(bins)
+        }
+        val binWidth = rateHz.toFloat() / fft.size
+        for (k in 1 until bins) {
+            val i = k * 2
+            if (i + 1 >= fft.size) break
+            val real = fft[i].toFloat()
+            val imag = fft[i + 1].toFloat()
+            magnitudes[k] = (sqrt(real * real + imag * imag) / 128f).coerceIn(0f, 1f)
+        }
+
+        val body = averageBand(binWidth, SNARE_BODY_LOW_HZ, SNARE_BODY_HIGH_HZ)
+        val crack = averageBand(binWidth, SNARE_CRACK_LOW_HZ, SNARE_CRACK_HIGH_HZ)
+
+        val firstCapture = snareLastCaptureMs == 0L
+        val dt = if (firstCapture) 50f else
+            (now - snareLastCaptureMs).coerceAtLeast(0L).toFloat()
+        snareLastCaptureMs = now
+
+        var flux = 0f
+        val start = maxOf(1, ceil((SNARE_CRACK_LOW_HZ / binWidth).toDouble()).toInt())
+        val end = minOf(bins - 1, (SNARE_CRACK_HIGH_HZ / binWidth).toInt())
+        for (k in start..end) {
+            val delta = magnitudes[k] - previousMagnitudes[k]
+            // Spectral flux SUMS the positive differences (Dixon 2006); averaging
+            // them shrank the signal below the gate and killed every onset.
+            if (delta > 0f) flux += delta
+        }
+        snareDebugFlux = flux
+        magnitudes.copyInto(previousMagnitudes)
+        if (firstCapture) {
+            // No previous spectrum exists, so every bin looks like an onset.
+            // Seed the detector and wait for the real next capture.
+            snareFollow = flux
+            snareBaseline = flux
+            return
+        }
+
+        snareFollow =
+            if (flux > snareFollow) {
+                snareFollow + (flux - snareFollow) *
+                    (1f - exp(-dt / SNARE_FOLLOW_ATTACK_MS))
+            } else {
+                snareFollow * exp(-dt / SNARE_FOLLOW_RELEASE_MS)
+            }
+        snareBaseline =
+            if (snareFollow < snareBaseline) {
+                snareBaseline + (snareFollow - snareBaseline) *
+                    (1f - exp(-dt / SNARE_BASELINE_FALL_MS))
+            } else {
+                snareBaseline + (snareFollow - snareBaseline) *
+                    (1f - exp(-dt / SNARE_BASELINE_RISE_MS))
+            }
+
+        snareDebugBaseline = snareBaseline
+        val spike = maxOf(0f, snareFollow - snareBaseline - SNARE_FLUX_GATE)
+        // Scale-invariant normalisation: compare the spike with the local flux
+        // floor rather than an absolute value that changes with genre and scaling.
+        val normalizedTarget = (spike / (snareBaseline + 0.15f)).coerceIn(0f, 1f)
+        val bodyGate = (body / SNARE_BODY_GATE).coerceIn(0f, 1f)
+        val crackGate = (crack / SNARE_CRACK_GATE).coerceIn(0f, 1f)
+        snareTarget = normalizedTarget * bodyGate * crackGate
+        snareDebugTarget = snareTarget
+
+        if (snareTarget > SNARE_ONSET_THRESHOLD && snareArmed &&
+            now - lastSnareMs >= strobeRefractoryMs
+        ) {
+            snareEnv = 1f
+            snareCount++
+            lastSnareMs = now
+            snareArmed = false
+        } else if (snareTarget < SNARE_REARM_THRESHOLD) {
+            snareArmed = true
+        }
+    }
+
+    /** Mean magnitude in [lowHz, highHz], using the Visualizer's bin spacing. */
+    private fun averageBand(binWidth: Float, lowHz: Int, highHz: Int): Float {
+        val start = maxOf(1, ceil((lowHz / binWidth).toDouble()).toInt())
+        val end = minOf(magnitudes.size - 1, (highHz / binWidth).toInt())
+        if (start > end) return 0f
+        var sum = 0f
+        for (k in start..end) sum += magnitudes[k]
+        return sum / (end - start + 1)
     }
 
     /**

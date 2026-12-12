@@ -11,7 +11,12 @@ import android.content.ComponentName
 import com.metrolist.music.constants.HomeRingEnabledKey
 import com.metrolist.music.constants.HomeRingHotspotKey
 import com.metrolist.music.constants.HomeRingIntensityKey
+import com.metrolist.music.constants.HomeRingStrobeEnabledKey
+import com.metrolist.music.constants.HomeRingStrobeIntensityKey
+import com.metrolist.music.constants.HomeRingStrobeRefractoryKey
 import com.metrolist.music.constants.HomeRingStrokeRingsKey
+import com.metrolist.music.ui.player.CoverBassPulse
+import com.metrolist.music.wallpaper.HomeRingSettings
 import com.metrolist.music.wallpaper.MetrolistWallpaperService
 import android.widget.Toast
 import android.Manifest
@@ -264,6 +269,13 @@ fun AppearanceSettings(
             defaultValue = BorderGlowIntensity.MEDIUM,
         )
     var showHomeRingIntensityDialog by rememberSaveable { mutableStateOf(false) }
+    val (homeRingStrobeEnabled, onHomeRingStrobeEnabledChange) =
+        rememberPreference(HomeRingStrobeEnabledKey, defaultValue = false)
+    val (homeRingStrobeIntensity, onHomeRingStrobeIntensityChange) =
+        rememberPreference(HomeRingStrobeIntensityKey, HomeRingSettings.DEFAULT_STROBE_ALPHA)
+    var showHomeRingStrobeDialog by rememberSaveable { mutableStateOf(false) }
+    val (homeRingStrobeRefractory, onHomeRingStrobeRefractoryChange) =
+        rememberPreference(HomeRingStrobeRefractoryKey, CoverBassPulse.DEFAULT_STROBE_REFRACTORY_MS)
     val (pulseIntensity, onPulseIntensityChange) =
         rememberEnumPreference(
             PlayerCoverPulseIntensityKey,
@@ -866,6 +878,73 @@ fun AppearanceSettings(
                     onValueChange = { tempHomeIntensity = it },
                     valueRange = 0f..2f,
                     steps = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
+    // Live wallpaper: snare strobe peak alpha. Capped at 0.6 — these are small flashes,
+    // never a full-screen strobe (photosensitivity).
+    if (showHomeRingStrobeDialog) {
+        var tempStrobe by remember { mutableFloatStateOf(homeRingStrobeIntensity) }
+        var tempStrobeRefractory by remember { mutableFloatStateOf(homeRingStrobeRefractory.toFloat()) }
+
+        DefaultDialog(
+            onDismiss = {
+                tempStrobe = homeRingStrobeIntensity
+                showHomeRingStrobeDialog = false
+            },
+            buttons = {
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        tempStrobe = homeRingStrobeIntensity
+                        showHomeRingStrobeDialog = false
+                    },
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                TextButton(
+                    onClick = {
+                        onHomeRingStrobeIntensityChange(tempStrobe)
+                        onHomeRingStrobeRefractoryChange(tempStrobeRefractory.toLong())
+                        showHomeRingStrobeDialog = false
+                    },
+                ) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.home_ring_strobe_intensity),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(bottom = 16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.home_ring_strobe_warning),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 16.dp),
+                )
+                Slider(
+                    value = tempStrobe,
+                    onValueChange = { tempStrobe = it },
+                    valueRange = 0.25f..0.6f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = stringResource(R.string.home_ring_strobe_refractory),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                )
+                Slider(
+                    value = tempStrobeRefractory,
+                    onValueChange = { tempStrobeRefractory = it },
+                    valueRange = 50f..500f,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1771,6 +1850,36 @@ fun AppearanceSettings(
                             onClick = { showHomeRingStrokeDialog = true },
                         ),
                     )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.graphic_eq),
+                            title = { Text(stringResource(R.string.home_ring_strobe)) },
+                            description = {
+                                Text(stringResource(R.string.home_ring_strobe_desc))
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = homeRingStrobeEnabled,
+                                    onCheckedChange = onHomeRingStrobeEnabledChange,
+                                )
+                            },
+                            onClick = {
+                                onHomeRingStrobeEnabledChange(!homeRingStrobeEnabled)
+                            },
+                        ),
+                    )
+                    if (homeRingStrobeEnabled) {
+                        add(
+                            Material3SettingsItem(
+                                icon = painterResource(R.drawable.sliders),
+                                title = { Text(stringResource(R.string.home_ring_strobe_intensity)) },
+                                description = {
+                                    Text("${(homeRingStrobeIntensity * 100).roundToInt()}%")
+                                },
+                                onClick = { showHomeRingStrobeDialog = true },
+                            ),
+                        )
+                    }
                 },
         )
 
