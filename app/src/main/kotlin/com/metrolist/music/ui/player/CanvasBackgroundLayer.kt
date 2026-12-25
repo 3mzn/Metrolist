@@ -43,6 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -222,7 +225,9 @@ private val CANVAS_AUDIO_ATTRIBUTES: AudioAttributes =
  * touch when the view stayed mounted and visible.
  *
  * Lifecycle: the ExoPlayer and the TextureView are released only when this composable leaves the
- * tree. Neither is stopped when the song pauses or the app is backgrounded.
+ * tree. Playback PAUSES whenever the layer is not on screen (sheet collapsed, inactive, or the
+ * app backgrounded) and STOPS entirely on tracks without a Canvas — decoding a muted loop with
+ * no surface attached allocates per video frame forever and was the OOM crash of 2026-12-25.
  *
  * Phase 5: the [onFirstFrameReady] gate is now honoured by the caller, so the normal background is
  * held until this reports a rendered frame and the 800ms crossfade begins (spec §7.4). Through
@@ -291,6 +296,13 @@ fun CanvasBackgroundLayer(
                 .build()
                 .apply {
                     setAudioAttributes(CANVAS_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ false)
+                    // The Canvas is muted decoration: never select/decode its audio track.
+                    // Without this, MediaCodecAudioRenderer decodes a silent track forever.
+                    trackSelectionParameters =
+                        trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                            .build()
                     repeatMode = Player.REPEAT_MODE_ONE
                     playWhenReady = true
                 }
@@ -340,11 +352,22 @@ fun CanvasBackgroundLayer(
         }
     }
 
-    // Keep the ExoPlayer running across a collapse so re-expanding is instant (spec 7.3). Only a
-    // genuine track change gets a new URL, so `play()` on an existing item just resumes.
-    LaunchedEffect(canvas?.canvasUrl) {
+    // Playback state follows visibility. The item stays prepared across a collapse so
+    // re-expanding resumes instantly (spec 7.3), but decoding must STOP while nothing is
+    // on screen: this layer is composed for the life of the player, and the previous
+    // behaviour — return early on a null URL, only clear the surface when collapsed —
+    // left the muted loop decoding forever with no surface attached. That kept
+    // MediaCodecVideoRenderer allocating per frame (VideoFrameReleaseEarlyTimeForecaster)
+    // in the background until the heap filled and playback OOM'd (crash 2026-12-25).
+    LaunchedEffect(canvas?.canvasUrl, isActive, sheetUp) {
         val url = canvas?.canvasUrl
-        if (url == null) return@LaunchedEffect
+        if (url == null) {
+            // No Canvas for this track: tear the loop down completely so its codecs and
+            // buffers are released instead of decoding invisibly for the rest of the session.
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            return@LaunchedEffect
+        }
         if (exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() != url) {
             exoPlayer.setMediaItem(MediaItem.fromUri(url))
             exoPlayer.prepare()
@@ -352,7 +375,31 @@ fun CanvasBackgroundLayer(
             // Same track, but the player was stopped rather than paused. Recover.
             exoPlayer.prepare()
         }
-        exoPlayer.play()
+        // Prepared but paused while collapsed/inactive: no decoding, no per-frame
+        // allocation, and re-expanding is still a plain play() with no re-prepare.
+        if (isActive && sheetUp) {
+            exoPlayer.play()
+        } else {
+            exoPlayer.pause()
+        }
+    }
+
+    // Backgrounding the app must also stop decoding: the sheet can still be "up" while the
+    // activity is stopped, and a muted loop decoding off-screen is the same waste (and the
+    // same per-frame allocation pressure) as the collapsed case above.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer, isActive, sheetUp, canvas?.canvasUrl) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_START -> {
+                    if (isActive && sheetUp && canvas?.canvasUrl != null) exoPlayer.play()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Latched per URL: a new track's video must earn its own first frame before the wash may
