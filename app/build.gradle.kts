@@ -408,6 +408,7 @@ dependencies {
     implementation(libs.work.runtime)
 
     implementation(project(":innertube"))
+    implementation(project(":lyricsmatch"))
     implementation(project(":kugou"))
     implementation(project(":lrclib"))
     implementation(project(":lastfm"))

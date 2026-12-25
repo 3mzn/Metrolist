@@ -5,6 +5,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class TTMLResponse(
     val ttml: String? = null,
+    // Returned by the API; used to verify the hit is the wanted song.
+    val title: String? = null,
+    val artist: String? = null,
 )
 
 @Serializable

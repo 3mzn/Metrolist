@@ -27,12 +27,13 @@ object YouTubeLyricsProvider : LyricsProvider {
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val nextResult = YouTube.next(WatchEndpoint(videoId = id)).getOrThrow()
+            val endpoint = nextResult.lyricsEndpoint
+                ?: throw IllegalStateException("Lyrics endpoint not found")
+            // Time-synced (LyricFind) lyrics when YouTube has them; its plain text otherwise.
+            val synced = YouTube.syncedLyrics(endpoint).getOrNull()?.takeIf { it.isNotBlank() }
             Result.success(
-                YouTube
-                    .lyrics(
-                        endpoint = nextResult.lyricsEndpoint
-                            ?: throw IllegalStateException("Lyrics endpoint not found"),
-                    ).getOrThrow() ?: throw IllegalStateException("Lyrics unavailable")
+                synced ?: YouTube.lyrics(endpoint).getOrThrow()
+                    ?: throw IllegalStateException("Lyrics unavailable")
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e

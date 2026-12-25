@@ -1,6 +1,7 @@
 package com.metrolist.paxsenix
 
 import android.content.Context
+import com.metrolist.lyricsmatch.SongMatch
 import com.metrolist.music.betterlyrics.TTMLParser
 import com.metrolist.paxsenix.models.AppleMusicSearchResponse
 import com.metrolist.paxsenix.models.LyricsResponse
@@ -278,8 +279,18 @@ object Paxsenix {
         // Track if target has version markers
         val targetIsMixed = title.contains("mixed", ignoreCase = true)
         val targetIsRemix = title.contains("remix", ignoreCase = true)
-        
-        return results.map { result ->
+
+        // Hard gate first: a hit that isn't this song is never scored, however well it would score.
+        val fitting = results.filter { result ->
+            SongMatch.fits(
+                title, listOf(artist), duration.coerceAtLeast(0),
+                result.displayName.takeIf { it.isNotBlank() },
+                listOfNotNull(result.displayArtist.takeIf { it.isNotBlank() }),
+                result.duration?.let { it / 1000.0 },
+            )
+        }
+
+        return fitting.map { result ->
             var score = 0.0
             
             val resultTitle = result.displayName

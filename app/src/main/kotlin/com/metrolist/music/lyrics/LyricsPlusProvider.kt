@@ -6,6 +6,7 @@
 package com.metrolist.music.lyrics
 
 import android.content.Context
+import com.metrolist.lyricsmatch.SongMatch
 import com.metrolist.music.betterlyrics.TTMLParser
 import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.utils.dataStore
@@ -202,6 +203,15 @@ object LyricsPlusProvider : LyricsProvider {
             try {
                 val result = fetchFromUrl(baseUrl, title, artist, duration, album)
                 if (result != null && !result.lyrics.isNullOrEmpty()) {
+                    // The response's own title, where given, has to be the song's:
+                    // a same-length different song's lyrics are worse than none.
+                    val metaTitle = result.metadata?.title
+                    if (!metaTitle.isNullOrBlank() &&
+                        SongMatch.title(metaTitle, title) == SongMatch.Verdict.MISMATCH
+                    ) {
+                        Timber.tag("LyricsPlus").d("Skipping $baseUrl: metadata title '$metaTitle' is another song")
+                        continue
+                    }
                     lastWorkingServer = baseUrl
                     return result
                 }
@@ -256,8 +266,16 @@ object LyricsPlusProvider : LyricsProvider {
             ?: return null
         if (payload.results.isEmpty()) return null
 
-        val selectedResult = payload.results
-            .firstOrNull { !it.lyricsUrl.isNullOrBlank() }
+        // First result with a URL that is this song (title + artist, then length).
+        // Falls back to a title/artist-only match if units differ, then to any URL.
+        val withUrl = payload.results.filter { !it.lyricsUrl.isNullOrBlank() }
+        val wantedSec = if (duration > 0) duration / 1000 else 0
+        val selectedResult =
+            withUrl.firstOrNull {
+                SongMatch.fits(title, listOf(artist), wantedSec, it.track_name, listOfNotNull(it.artist_name), it.duration?.toDouble())
+            } ?: withUrl.firstOrNull {
+                SongMatch.fits(title, listOf(artist), 0, it.track_name, listOfNotNull(it.artist_name), null)
+            } ?: withUrl.firstOrNull()
             ?: return null
         val lyricsUrl = selectedResult.lyricsUrl.orEmpty()
         val ttml = runCatching {

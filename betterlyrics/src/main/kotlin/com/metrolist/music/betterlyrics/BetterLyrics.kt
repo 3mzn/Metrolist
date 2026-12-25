@@ -1,6 +1,7 @@
 package com.metrolist.music.betterlyrics
 
 import com.metrolist.music.betterlyrics.models.TTMLResponse
+import com.metrolist.lyricsmatch.SongMatch
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -63,8 +64,18 @@ object BetterLyrics {
             }
         }
         if (response.status == HttpStatusCode.OK) {
-            val ttml = response.body<TTMLResponse>().ttml?.trim()?.takeIf { it.isNotEmpty() }
-            ttml
+            val body = response.body<TTMLResponse>()
+            // The response's own title/artist, where given, have to be the song's:
+            // the API otherwise returns the nearest recording's lyrics unchecked.
+            val metaFits = SongMatch.fits(
+                title, listOf(artist), 0,
+                body.title, listOfNotNull(body.artist), null,
+            )
+            if (!metaFits) {
+                Timber.tag(TAG).w("BetterLyrics hit is another song ('${body.title}' by '${body.artist}'); skipping")
+                return@runCatching null
+            }
+            body.ttml?.trim()?.takeIf { it.isNotEmpty() }
         } else {
             Timber.tag(TAG).w("API returned status: ${response.status}")
             null

@@ -38,6 +38,7 @@ include(":app")
 include(":innertube")
 include(":kugou")
 include(":lrclib")
+include(":lyricsmatch")
 
 include(":lastfm")
 include(":betterlyrics")

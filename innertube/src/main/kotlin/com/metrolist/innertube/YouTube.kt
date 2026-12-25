@@ -70,6 +70,7 @@ import com.metrolist.innertube.pages.SearchResult
 import com.metrolist.innertube.pages.SearchSuggestionPage
 import com.metrolist.innertube.pages.SearchSummary
 import com.metrolist.innertube.pages.SearchSummaryPage
+import com.metrolist.innertubex.models.YouTubeClient.Companion.ANDROID_MUSIC
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
 import io.ktor.client.call.body
@@ -80,6 +81,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import timber.log.Timber
 import java.net.Proxy
 import kotlin.random.Random
@@ -3225,6 +3230,70 @@ object YouTube {
                 ?.runs
                 ?.joinToString(separator = "") { it.text }
         }
+
+    /**
+     * Time-synced lyrics (the Android app's "live lyrics") for [endpoint]'s browse id,
+     * as LRC text, or null when YouTube has no timed version. Only the Android Music
+     * client's lyrics page carries `timedLyricsData`, so it is tried first (with and
+     * without the endpoint params), then WEB_REMIX. Ported from Prism (GPL-3.0).
+     */
+    suspend fun syncedLyrics(endpoint: BrowseEndpoint): Result<String?> = runCatching {
+        val attempts = listOf(
+            ANDROID_MUSIC to null,
+            ANDROID_MUSIC to endpoint.params,
+            WEB_REMIX to endpoint.params,
+        )
+        for ((client, params) in attempts) {
+            val text = innerTube.browse(client, endpoint.browseId, params).bodyAsText()
+            val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: continue
+            val timed = root.findTimedLyricsData() ?: continue
+            val lrc = timedLyricsToLrc(timed)
+            if (!lrc.isNullOrBlank()) return@runCatching lrc
+        }
+        null
+    }
+
+    private fun JsonElement.findTimedLyricsData(): JsonArray? = when (this) {
+        is JsonObject -> {
+            (this["timedLyricsData"] as? JsonArray)?.let { return it }
+            for (value in values) {
+                value.findTimedLyricsData()?.let { return it }
+            }
+            null
+        }
+        is JsonArray -> {
+            for (value in this) {
+                value.findTimedLyricsData()?.let { return it }
+            }
+            null
+        }
+        else -> null
+    }
+
+    private fun JsonObject.str(vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { k -> (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content }
+
+    private fun timedLyricsToLrc(timed: JsonArray): String? {
+        val out = StringBuilder()
+        for (line in timed) {
+            val obj = line as? JsonObject ?: continue
+            val cueRange = obj["cueRange"] as? JsonObject
+            val ms = cueRange?.str("startTimeMilliseconds")?.toLongOrNull() ?: continue
+            val text = obj.str("lyricLine")?.trim() ?: continue
+            // Locale.ROOT: in Arabic or Persian locales the phone's digits (٠٥) would
+            // make the timestamps unreadable to the LRC parser.
+            out.append(
+                "[%02d:%02d.%02d]%s\n".format(
+                    java.util.Locale.ROOT,
+                    ms / 60_000,
+                    ms / 1000 % 60,
+                    ms % 1000 / 10,
+                    text,
+                )
+            )
+        }
+        return out.toString().takeIf { it.isNotBlank() }
+    }
 
     suspend fun related(endpoint: BrowseEndpoint): Result<RelatedPage> =
         runCatching {

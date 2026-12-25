@@ -19,5 +19,8 @@ data class SearchLyricsResponse(
         val productFrom: String, // Consider choosing '官方推荐歌词'
         val duration: Long,
         val accesskey: String,
+        // Present in the API response; used to verify a candidate is the wanted song.
+        val song: String? = null,
+        val singer: String? = null,
     )
 }

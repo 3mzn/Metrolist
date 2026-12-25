@@ -28,6 +28,7 @@ dependencies {
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.json)
     implementation(libs.timber)
+    implementation(project(":lyricsmatch"))
 
     coreLibraryDesugaring(libs.desugaring)
     

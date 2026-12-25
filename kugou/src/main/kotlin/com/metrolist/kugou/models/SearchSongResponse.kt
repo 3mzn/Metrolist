@@ -17,6 +17,9 @@ data class SearchSongResponse(
         data class Info(
             val duration: Int,
             val hash: String,
+            // Present in the API response; used to verify a hit is the wanted song.
+            val songname: String? = null,
+            val singername: String? = null,
         )
     }
 }

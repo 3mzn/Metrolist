@@ -1,8 +1,7 @@
 package com.metrolist.lrclib
 
 import com.metrolist.lrclib.models.Track
-import com.metrolist.lrclib.models.bestMatchingFor
-import com.metrolist.lrclib.models.bestMatchingForRelaxed
+import com.metrolist.lyricsmatch.SongMatch
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -135,6 +134,10 @@ object LrcLib {
         return results
     }
 
+    /** Whether this hit is the wanted song (title, artist and length — see SongMatch). */
+    private fun Track.fitsSong(title: String, artist: String, wantedDurationSec: Int): Boolean =
+        SongMatch.fits(title, listOf(artist), wantedDurationSec.coerceAtLeast(0), trackName, listOf(artistName), this.duration)
+
     suspend fun getLyrics(
         title: String,
         artist: String,
@@ -142,22 +145,18 @@ object LrcLib {
         album: String? = null,
     ) = runCatching {
         val tracks = queryLyrics(artist, title, album)
-        val cleanedTitle = cleanTitle(title)
-        val cleanedArtist = cleanArtist(artist)
 
-        val res = when {
-            duration == -1 -> {
-                tracks.bestMatchingFor(duration, cleanedTitle, cleanedArtist)?.let { track ->
-                    track.syncedLyrics ?: track.plainLyrics
-                }?.let(LrcLib::Lyrics)
-            }
-            else -> {
-                // Try with relaxed duration matching (±5 seconds instead of ±2)
-                tracks.bestMatchingForRelaxed(duration)?.let { track ->
-                    track.syncedLyrics ?: track.plainLyrics
-                }?.let(LrcLib::Lyrics)
-            }
-        }
+        // Only hits that are this song, synced first and closest length first.
+        val picked = tracks
+            .filter { it.fitsSong(title, artist, duration) }
+            .minWithOrNull(
+                compareBy<Track>(
+                    { if (it.syncedLyrics == null) 1 else 0 },
+                    { if (duration > 0) abs(it.duration - duration) else 0.0 },
+                )
+            )
+
+        val res = picked?.let { track -> track.syncedLyrics ?: track.plainLyrics }?.let(LrcLib::Lyrics)
 
         if (res != null) {
             return@runCatching res.text
@@ -174,89 +173,32 @@ object LrcLib {
         callback: (String) -> Unit,
     ) {
         val tracks = queryLyrics(artist, title, album)
-        val cleanedTitle = cleanTitle(title)
-        val cleanedArtist = cleanArtist(artist)
-        var count = 0
-        var plain = 0
 
-        val sortedTracks = when {
-            duration == -1 -> {
-                tracks.sortedByDescending { track ->
-                    var score = 0.0
-
-                    if (track.syncedLyrics != null) score += 1.0
-
-                    val titleSimilarity = calculateStringSimilarity(cleanedTitle, track.trackName)
-                    val artistSimilarity = calculateStringSimilarity(cleanedArtist, track.artistName)
-                    score += (titleSimilarity + artistSimilarity) / 2.0
-                    
-                    score
-                }
-            }
-            else -> {
-                tracks.sortedBy { abs(it.duration.toInt() - duration) }
-            }
-        }
-
-        sortedTracks.forEach { track ->
-            currentCoroutineContext().ensureActive()
-            if (count <= 4) {
-                if (track.syncedLyrics != null && duration == -1) {
-                    count++
-                    track.syncedLyrics.let(callback)
-                } else {
-                    // Relaxed duration matching (±5 seconds)
-                    if (track.syncedLyrics != null && abs(track.duration.toInt() - duration) <= 5) {
-                        count++
-                        track.syncedLyrics.let(callback)
-                    }
-                    if (track.plainLyrics != null && abs(track.duration.toInt() - duration) <= 5 && plain == 0) {
-                        count++
-                        plain++
-                        track.plainLyrics.let(callback)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun calculateStringSimilarity(str1: String, str2: String): Double {
-        val s1 = str1.trim().lowercase()
-        val s2 = str2.trim().lowercase()
-        
-        if (s1 == s2) return 1.0
-        if (s1.isEmpty() || s2.isEmpty()) return 0.0
-        
-        return when {
-            s1.contains(s2) || s2.contains(s1) -> 0.8
-            else -> {
-                val maxLength = maxOf(s1.length, s2.length)
-                val distance = levenshteinDistance(s1, s2)
-                1.0 - (distance.toDouble() / maxLength)
-            }
-        }
-    }
-
-    private fun levenshteinDistance(str1: String, str2: String): Int {
-        val len1 = str1.length
-        val len2 = str2.length
-        val matrix = Array(len1 + 1) { IntArray(len2 + 1) }
-        
-        for (i in 0..len1) matrix[i][0] = i
-        for (j in 0..len2) matrix[0][j] = j
-        
-        for (i in 1..len1) {
-            for (j in 1..len2) {
-                val cost = if (str1[i - 1] == str2[j - 1]) 0 else 1
-                matrix[i][j] = minOf(
-                    matrix[i - 1][j] + 1,      // deletion
-                    matrix[i][j - 1] + 1,      // insertion
-                    matrix[i - 1][j - 1] + cost // substitution
+        // Only hits that are this song: synced first, closest length first.
+        val fitting = tracks
+            .filter { it.fitsSong(title, artist, duration) }
+            .sortedWith(
+                compareBy<Track>(
+                    { if (it.syncedLyrics == null) 1 else 0 },
+                    { if (duration > 0) abs(it.duration - duration) else 0.0 },
                 )
+            )
+
+        var count = 0
+        var plainSent = false
+        for (track in fitting) {
+            currentCoroutineContext().ensureActive()
+            if (count >= 4) break
+            val synced = track.syncedLyrics
+            if (synced != null) {
+                count++
+                callback(synced)
+            } else if (!plainSent) {
+                plainSent = true
+                count++
+                track.plainLyrics?.let(callback)
             }
         }
-        
-        return matrix[len1][len2]
     }
 
     suspend fun lyrics(

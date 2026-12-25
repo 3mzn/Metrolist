@@ -15,6 +15,9 @@ import java.util.Locale
 val LINE_REGEX = "((\\[\\d\\d:\\d\\d\\.\\d{2,3}\\] ?)+)(.*)".toRegex()
 val TIME_REGEX = "\\[(\\d\\d):(\\d\\d)\\.(\\d{2,3})\\]".toRegex()
 
+// LRC [offset:+500] means the lyrics come 500 ms sooner than their stamps say.
+private val OFFSET_TAG_REGEX = Regex("""\[offset:\s*([+-]?\d+)\s*]""")
+
 // Regex for rich sync format: [MM:SS.mm]<MM:SS.mm> word <MM:SS.mm> word ...
 private val RICH_SYNC_LINE_REGEX = "\\[(\\d{1,2}):(\\d{2})\\.(\\d{2,3})\\](.*)".toRegex()
 private val RICH_SYNC_WORD_REGEX = "<(\\d{1,2}):(\\d{2})\\.(\\d{2,3})>([^<]+)".toRegex()
@@ -436,8 +439,12 @@ object LyricsUtils {
 
         val decodedLyrics = decodeHtmlEntities(unescapedLyrics)
 
+        // [offset:+500] shifts every stamp earlier by 500 ms. It used to be dropped
+        // with the other metadata lines, leaving such files systematically off.
+        val offsetMs = OFFSET_TAG_REGEX.find(decodedLyrics)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+
         val lines = decodedLyrics.lines()
-            .filter { 
+            .filter {
                 it.isNotBlank() || it.trim().startsWith("[") || it.trim().startsWith("<")
             }
             .filter { !it.trim().startsWith("[offset:") }
@@ -448,11 +455,24 @@ object LyricsUtils {
             RICH_SYNC_WORD_REGEX.containsMatchIn(line)
         }
 
-        return if (isRichSync) {
+        val parsed = if (isRichSync) {
             parseRichSyncLyrics(lines)
         } else {
             parseStandardLyrics(lines)
         }
+        if (offsetMs == 0L) return parsed
+        val offsetSec = offsetMs / 1000.0
+        return parsed.map { entry ->
+            entry.copy(
+                time = (entry.time - offsetMs).coerceAtLeast(0L),
+                words = entry.words?.map { word ->
+                    word.copy(
+                        startTime = (word.startTime - offsetSec).coerceAtLeast(0.0),
+                        endTime = (word.endTime - offsetSec).coerceAtLeast(0.0),
+                    )
+                },
+            )
+        }.sorted()
     }
 
     /**

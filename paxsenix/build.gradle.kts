@@ -33,6 +33,7 @@ dependencies {
     testImplementation(libs.junit)
 
     implementation(project(":betterlyrics"))
+    implementation(project(":lyricsmatch"))
 
     coreLibraryDesugaring(libs.desugaring)
 }
