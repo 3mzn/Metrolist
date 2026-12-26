@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +109,8 @@ internal fun LyricsLine(
     bgVisible: Boolean,
     isSelected: Boolean,
     isSelectionModeActive: Boolean,
-    currentPositionState: Long,
+    /** Live position reader; read in draw/derived scopes by the word renderers, never in composition. */
+    positionProvider: () -> Long,
     lyricsOffset: Long,
     playerConnection: PlayerConnection,
     lyricsTextSize: Float,
@@ -253,6 +255,11 @@ internal fun LyricsLine(
                     }
                 } else null
 
+                val latestLyricsOffset by rememberUpdatedState(lyricsOffset)
+                val linePositionProvider = remember(positionProvider) {
+                    { positionProvider() + latestLyricsOffset }
+                }
+
                 if (isSynced && effectiveWords != null && (isActiveLine || abs(index - displayedCurrentLineIndex) <= 3) && mainText != null) {
                     CompositionLocalProvider(
                         LocalLyricsPlaybackSpeed provides playerConnection.player.playbackParameters.speed,
@@ -261,7 +268,7 @@ internal fun LyricsLine(
                             mainText = mainText,
                             words = effectiveWords,
                             isActiveLine = isActiveLine,
-                            positionProvider = { currentPositionState + lyricsOffset },
+                            positionProvider = linePositionProvider,
                             adjustedEndTimeMs = item.endTime,
                             lyricStyle = lyricStyle,
                             lineColor = { agentColor ?: lineColor },

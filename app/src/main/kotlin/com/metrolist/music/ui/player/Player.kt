@@ -1297,7 +1297,7 @@ fun BottomSheetPlayer(
                 // modifier rather than by touching PlayerParticles: its draw loop overwrites
                 // baseColor's alpha, so the only clean seam is the Canvas modifier. Spec 5 keeps
                 // them from ever being drawn over a Canvas; at legacyAlpha == 0 they are gone.
-                if (useNewPlayerDesign && legacyAlpha > 0f) {
+                if (useNewPlayerDesign && legacyAlpha > 0f && !showInlineLyrics) {
                     PlayerParticles(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2277,7 +2277,9 @@ fun BottomSheetPlayer(
                                 InlineLyricsView(
                                     mediaMetadata = mediaMetadata,
                                     showLyrics = showLyrics,
-                                    positionProvider = { effectivePosition },
+                                    positionProvider = {
+                                        currentSliderPosition ?: if (isCasting) castPosition else null
+                                    },
                                 )
                             } else {
                                 Thumbnail(
@@ -2345,7 +2347,9 @@ fun BottomSheetPlayer(
                                 InlineLyricsView(
                                     mediaMetadata = mediaMetadata,
                                     showLyrics = showLyrics,
-                                    positionProvider = { effectivePosition },
+                                    positionProvider = {
+                                        currentSliderPosition ?: if (isCasting) castPosition else null
+                                    },
                                 )
                             } else {
                                 Thumbnail(
@@ -2407,7 +2411,7 @@ fun BottomSheetPlayer(
 fun InlineLyricsView(
     mediaMetadata: MediaMetadata?,
     showLyrics: Boolean,
-    positionProvider: () -> Long,
+    positionProvider: () -> Long?,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)

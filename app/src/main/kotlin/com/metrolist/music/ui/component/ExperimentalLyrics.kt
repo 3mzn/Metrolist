@@ -348,7 +348,11 @@ fun ExperimentalLyrics(
     var scrollTargetIndex by rememberSaveable { mutableIntStateOf(-1) }
     var previousScrollActiveIndices by remember { mutableStateOf(emptySet<Int>()) }
     
-    var currentPositionState by remember { mutableLongStateOf(0L) }
+    val positionState = remember { mutableLongStateOf(0L) }
+    var currentPositionState by positionState
+    // Stable reader: word renderers read the live position through this in
+    // draw/derived scopes only, so per-frame writes never recompose the list.
+    val positionReader: () -> Long = remember { { positionState.longValue } }
     var deferredCurrentLineIndex by rememberSaveable { mutableIntStateOf(0) }
     var lastPreviewTime by rememberSaveable { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
@@ -376,7 +380,6 @@ fun ExperimentalLyrics(
     }
 
     var lastMainMaxSeen by remember(lyrics, lines) { mutableIntStateOf(-1) }
-    var smoothPositionForSync by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(lyrics, lines) {
         if (lyrics.isNullOrEmpty() || lines.isEmpty()) {
@@ -384,35 +387,43 @@ fun ExperimentalLyrics(
             return@LaunchedEffect
         }
         
-        var anchorPlayerPos = playerConnection.player.currentPosition
-        var anchorFrameNs = 0L
+        var lastPresentedPosition = -1L
 
         while (isActive) {
-            // Anchor extrapolation to the frame's own timestamp (presentation
-            // time) instead of wall-clock reads, and add the display pipeline
-            // lead so highlights flip on the frame that presents them.
             val frameNs = withFrameNanos { it }
             val sliderPosition = sliderPositionProvider()
             isSeeking = sliderPosition != null
 
-            val position = if (isSeeking) {
+            // Live player clock, sampled every frame (upstream's live-reader
+            // approach): the player position itself advances smoothly, and
+            // the display lead shifts it to the frame's presentation time so
+            // highlights flip on the frame that actually presents them.
+            val candidate = if (isSeeking) {
                 sliderPosition!!
             } else {
-                val playerPos = playerConnection.player.currentPosition
-                if (playerPos != anchorPlayerPos || anchorFrameNs == 0L) {
-                    anchorPlayerPos = playerPos
-                    anchorFrameNs = frameNs
-                }
-                val elapsedMs = ((frameNs - anchorFrameNs) / 1_000_000L).coerceAtLeast(0L)
-                val speed = playerConnection.player.playbackParameters.speed
-                val extrapolated =
-                    anchorPlayerPos +
-                        (if (playerConnection.player.isPlaying) (elapsedMs * speed).toLong() else 0L)
-                extrapolated + leadProvider.leadMs(frameNs)
+                val leadMs = if (playerConnection.player.isPlaying) leadProvider.leadMs(frameNs) else 0L
+                playerConnection.player.currentPosition + leadMs
             }
-            
+
+            val position: Long = when {
+                isSeeking || lastPresentedPosition < 0L -> candidate
+                candidate < lastPresentedPosition - 80L || candidate > lastPresentedPosition + 1000L -> {
+                    // Jump (seek, repeat, track change): re-target scroll and
+                    // highlight immediately instead of only moving forward.
+                    val t = candidate + (currentSong?.song?.lyricsOffset ?: 0) + globalLyricsOffsetMs
+                    scrollTargetIndex =
+                        lines.indexOfLast { !it.isBackground && it.time <= t }.coerceAtLeast(0)
+                    lastMainMaxSeen = scrollTargetIndex
+                    previousScrollActiveIndices = emptySet()
+                    candidate
+                }
+                // Monotonic presentation (upstream LyricsPositionClock): never
+                // step backwards on lead jitter unless it is a real jump.
+                else -> maxOf(lastPresentedPosition, candidate)
+            }
+            lastPresentedPosition = position
+
             currentPositionState = position
-            smoothPositionForSync = position
             
             val lyricsOffset = currentSong?.song?.lyricsOffset ?: 0
             val effectivePosition = position + lyricsOffset + globalLyricsOffsetMs
@@ -766,7 +777,6 @@ fun ExperimentalLyrics(
                     }
             ) {
                 val lyricsOffsetVal = (currentSong?.song?.lyricsOffset ?: 0).toLong()
-                val currentEffectivePosition = currentPositionState + lyricsOffsetVal
                 
                 if (isLyricsProviderShown) {
                     val targetProviderBase = anchorY + (positions[0] ?: 0f) - with(density) { 32.dp.toPx() }
@@ -810,12 +820,28 @@ fun ExperimentalLyrics(
                         ) {
                             when (listItem) {
                                 is LyricsListItem.Indicator -> {
-                                    val visible =
-                                        isAutoScrollEnabled &&
-                                            currentEffectivePosition >= listItem.gapStartMs &&
-                                            currentEffectivePosition <= listItem.gapEndMs
-                                    IntervalIndicator(listItem.gapStartMs, listItem.gapEndMs, currentEffectivePosition, visible, expressiveAccent,
-                                        Modifier.fillMaxWidth().onSizeChanged { itemHeights[listIndex] = it.height }.padding(horizontal = 24.dp).wrapContentWidth(Alignment.CenterHorizontally))
+                                    val latestOffset by rememberUpdatedState(lyricsOffsetVal)
+                                    val gapProvider = remember(listItem.gapStartMs, listItem.gapEndMs) {
+                                        {
+                                            (positionState.longValue + latestOffset)
+                                                .coerceIn(listItem.gapStartMs, listItem.gapEndMs)
+                                        }
+                                    }
+                                    val inGap by remember(listItem.gapStartMs, listItem.gapEndMs, lyricsOffsetVal) {
+                                        derivedStateOf {
+                                            isAutoScrollEnabled &&
+                                                (positionState.longValue + lyricsOffsetVal) in
+                                                listItem.gapStartMs..listItem.gapEndMs
+                                        }
+                                    }
+                                    IntervalIndicator(
+                                        gapStartMs = listItem.gapStartMs,
+                                        gapEndMs = listItem.gapEndMs,
+                                        positionProvider = gapProvider,
+                                        visible = inGap,
+                                        color = expressiveAccent,
+                                        modifier = Modifier.fillMaxWidth().onSizeChanged { itemHeights[listIndex] = it.height }.padding(horizontal = 24.dp).wrapContentWidth(Alignment.CenterHorizontally),
+                                    )
                                 }
                                 is LyricsListItem.Line -> {
                                     val index = listItem.index
@@ -823,10 +849,17 @@ fun ExperimentalLyrics(
                                     val isActiveLine = activeLineIndices.contains(index)
                                     val pairedMainLineIndex = if (item.isBackground) (index - 1 downTo 0).firstOrNull { lines.getOrNull(it)?.isBackground == false } ?: -1 else -1
                                     
-                                    val isInGapWithMain = if (item.isBackground && pairedMainLineIndex != -1) {
-                                        val pairedMainLine = lines[pairedMainLineIndex]
-                                        currentEffectivePosition >= pairedMainLine.time && currentEffectivePosition <= item.time
-                                    } else false
+                                    val isInGapWithMain by remember(item.time, pairedMainLineIndex, lyricsOffsetVal) {
+                                        derivedStateOf {
+                                            if (item.isBackground && pairedMainLineIndex != -1) {
+                                                val pairedMainLineTime = lines.getOrNull(pairedMainLineIndex)?.time ?: Long.MIN_VALUE
+                                                val pos = positionState.longValue + lyricsOffsetVal
+                                                pos >= pairedMainLineTime && pos <= item.time
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    }
                                     
                                     val bgVisible =
                                         alwaysShowBackgroundLines ||
@@ -836,7 +869,7 @@ fun ExperimentalLyrics(
                                         index = index, item = item, isSynced = isSynced,
                                         isActiveLine = isActiveLine,
                                         bgVisible = bgVisible, isSelected = selectedIndices.contains(index),
-                                        isSelectionModeActive = isSelectionModeActive, currentPositionState = currentPositionState,
+                                        isSelectionModeActive = isSelectionModeActive, positionProvider = positionReader,
                                         lyricsOffset = (currentSong?.song?.lyricsOffset ?: 0).toLong() + globalLyricsOffsetMs,
                                         playerConnection = playerConnection, lyricsTextSize = lyricsTextSizePref, lyricsLineSpacing = lyricsLineSpacingPref,
                                         expressiveAccent = expressiveAccent, lyricsTextPosition = lyricsTextPosition,
