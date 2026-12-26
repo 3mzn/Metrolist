@@ -844,14 +844,11 @@ fun BottomSheetPlayer(
                 return@launch
             }
             if (canvasLoading) return@launch
-            // Spec §8.2: the settings switch is the only way to turn the Canvas off. Checked
-            // after the login test so a signed-out user still gets the "log in" toast rather
-            // than silence, which would look like the hold had simply stopped working.
+            // Spec §8.2: the settings switch is the only way to turn the Canvas off.
+            // There is no login gate any more: signed-out users get Canvas through the
+            // anonymous search + public-index fallback in SpotifyCanvasRepository
+            // (2026-12-26 decision), so the hold behaves identically either way.
             if (!canvasEnabled) return@launch
-            if (!canvasRepository.isLoggedIn()) {
-                Toast.makeText(context, R.string.canvas_login_required, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
             val meta = mediaMetadata ?: return@launch
             // Cache first (free), network only on a miss — and only now that the hold has
             // completed. Nothing before the 1000ms threshold, ever (spec §6.1).
@@ -867,8 +864,12 @@ fun BottomSheetPlayer(
                         canvasRepository.getCanvas(
                             videoId = meta.id,
                             title = meta.title,
-                            artist = meta.artists.firstOrNull()?.name.orEmpty(),
+                            // Every artist, joined: the strict matcher compares the full
+                            // artist word-set (and the first name as primary artist), and
+                            // the search scrub removes the separators before querying.
+                            artist = meta.artists.joinToString(", ") { it.name },
                             duration = meta.duration,
+                            album = meta.album?.title,
                         ) ?: return@launch // silent no-op: no canvas, or transport failure
                     // Same guard: the fetch may have outlived the track.
                     if (mediaMetadata?.id != meta.id) return@launch

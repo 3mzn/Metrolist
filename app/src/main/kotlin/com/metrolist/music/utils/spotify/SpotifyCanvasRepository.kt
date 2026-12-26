@@ -26,11 +26,12 @@
  *
  *  1. The query scrub regexes, which strip "(feat." / "&" / "&egrave;" / "." noise before
  *     searching. They are the reason the search matches at all.
- *  2. The candidate selection, which LOOKS like it matches on duration but compares
- *     `totalMilliseconds` (ms) against a `duration` argument in seconds. That branch is
- *     therefore unreachable and the first search hit is always used. Copying it verbatim
- *     keeps our behaviour identical to SimpMusic. **See SPEC_SPOTIFY_CANVAS.md 14.1e before
- *     changing it** - repairing the units is a behaviour change, not a bug fix.
+ *  2. The candidate selection. This WAS SimpMusic's first-hit pick (its duration
+ *     branch compared milliseconds against seconds, so it never fired - spec 14.1e)
+ *     until the 2026-12-26 no-login Canvas decision replaced it on BOTH paths with
+ *     upstream Metrolist's strict matcher (`CanvasTrackMatcher.kt`): a track ID found
+ *     anonymously is worthless if it is the wrong song, and the same gate now
+ *     protects the logged-in path. The search query scrub below stays verbatim.
  *  3. `?: (0 / 1000)`, integer division of zero, which is just a zero default.
  *
  * What is ours, and has no SimpMusic equivalent: the cache *index*. SimpMusic writes
@@ -63,10 +64,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import timber.log.Timber
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.abs
 
 /** Spec 9.2: consecutive Spotify API failures that auto-disable the feature. */
 const val SPOTIFY_CANVAS_FAILURE_LIMIT = 3
@@ -103,8 +105,17 @@ private sealed interface Outcome {
      * [cause] exists only so the user-facing notification can say something actionable. It does
      * **not** affect caching: spec 9.2 groups an outage, a timeout and an expired token together,
      * because all three prove nothing about whether this track has a Canvas.
+     *
+     * [countsAsFailure] is false for failures on the anonymous (signed-out) path: those
+     * must never advance the consecutive-failure counter, because the notification it
+     * eventually fires exists to tell a signed-in user their session broke - a user who
+     * never logged in has no session to report. The verdict is still never cached either
+     * way; only the counter differs.
      */
-    data class Failure(val cause: FailureCause) : Outcome
+    data class Failure(
+        val cause: FailureCause,
+        val countsAsFailure: Boolean = true,
+    ) : Outcome
 
     /** Maps to the shared enum so the tested policy is the one that runs. */
     val kind: OutcomeKind
@@ -151,13 +162,13 @@ class SpotifyCanvasRepository @Inject constructor(
     private val TAG = "SpotifyCanvas"
     private val spotify = Spotify()
 
-    /**
-     * One-shot login check for the Canvas long-press handler (spec §6.1).
-     *
-     * Thin delegate so the player UI needs only this repository. Reads the stored cookie —
-     * no network, no token minting.
-     */
-    suspend fun isLoggedIn(): Boolean = sessionRepository.isLoggedInNow()
+    /** 8s per request, matching upstream `DirectCanvasProvider`'s timeout budget. */
+    private val indexHttp =
+        OkHttpClient
+            .Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
 
     /**
      * Fetches, caches and returns the Canvas for one track, or null when there is none.
@@ -169,6 +180,7 @@ class SpotifyCanvasRepository @Inject constructor(
         title: String,
         artist: String,
         duration: Int,
+        album: String? = null,
     ): CanvasResult? =
         withContext(Dispatchers.IO) {
             // No flag gate: this runs only when called, and Phase 5 calls it solely from the
@@ -185,7 +197,7 @@ class SpotifyCanvasRepository @Inject constructor(
                 }
             }
 
-            when (val outcome = resolve(videoId, title, artist, duration)) {
+            when (val outcome = resolve(videoId, title, artist, duration, album)) {
                 is Outcome.Success -> {
                     applyOutcome(videoId, outcome)
                     outcome.result
@@ -203,19 +215,34 @@ class SpotifyCanvasRepository @Inject constructor(
             }
         }
 
-    /** The whole network path, ported from SimpMusic's `getCanvas` body. */
+    /**
+     * The whole network path.
+     *
+     * Search and the query scrub are ported from SimpMusic's `getCanvas` body as before.
+     * What changed (2026-12-26 no-login decision): with no usable login, [resolve] now
+     * searches with an anonymous token and reads the Canvas from the public indexes
+     * instead of failing outright; with a login, Spotify's own endpoint stays primary
+     * and the indexes are the fallback when it serves nothing or fails. Either way the
+     * search hit must pass the strict matcher before its track ID is trusted.
+     */
     private suspend fun resolve(
         videoId: String,
         title: String,
         artist: String,
         duration: Int,
+        album: String?,
     ): Outcome {
+        val hasLoginCookie = sessionRepository.isLoggedInNow()
+        val loggedInTokens = sessionRepository.validTokens()
         val tokens =
-            sessionRepository.validTokens()
+            loggedInTokens ?: sessionRepository.anonymousTokens()
                 ?: run {
-                    Timber.tag(TAG).w("no valid Spotify tokens for $videoId - not logged in, or cookie is stale")
-                    return Outcome.Failure(FailureCause.AUTH_EXPIRED)
+                    Timber.tag(TAG).w("no Spotify route for $videoId - signed out and anonymous mint failed, or the stored cookie is stale and anonymous mint failed")
+                    return Outcome.Failure(FailureCause.AUTH_EXPIRED, countsAsFailure = hasLoginCookie)
                 }
+        if (loggedInTokens == null) {
+            Timber.tag(TAG).d("not logged in for $videoId - anonymous search + public indexes")
+        }
 
         // Ported verbatim from SimpMusic. The scrub is what makes the search match at all.
         val q =
@@ -237,7 +264,7 @@ class SpotifyCanvasRepository @Inject constructor(
                 .searchSpotifyTrack(q, tokens.personal, tokens.client)
                 .getOrElse {
                     Timber.tag(TAG).w(it, "search failed for $videoId")
-                    return Outcome.Failure(FailureCause.UNREACHABLE)
+                    return Outcome.Failure(FailureCause.UNREACHABLE, countsAsFailure = hasLoginCookie)
                 }
 
         val items = search.data?.searchV2?.tracksV2?.items
@@ -246,41 +273,96 @@ class SpotifyCanvasRepository @Inject constructor(
             return Outcome.CleanNegative
         }
 
-        // Ported verbatim, INCLUDING the unreachable duration branch - see the file header
-        // and spec 14.1e. `totalMilliseconds` is ms and `duration` is seconds, so the
-        // predicate is never true and `firstOrNull()` is what actually runs. The logging
-        // below is the only reason a wrong pick stays diagnosable, so keep it.
-        val track =
-            if (duration != 0) {
-                items.find {
-                    abs(
-                        (
-                            (
-                                (
-                                    it.item
-                                        ?.data
-                                        ?.duration
-                                        ?.totalMilliseconds ?: (0 / 1000)
-                                ) - duration
-                            )
-                        ),
-                    ) < 1
-                }
-                    ?: items.firstOrNull()
-            } else {
-                items.firstOrNull()
-            }
+        // Strict identity gate (CanvasTrackMatcher), replacing the old first-hit pick.
+        // `duration` arrives in seconds; the matcher works in milliseconds. The caller
+        // passes every artist name joined with ", ", so the primary artist is the first.
+        val durationMs = if (duration > 0) duration * 1000L else null
+        val primaryArtist = artist.substringBefore(",").trim().ifBlank { null }
+        val matchedIds =
+            items
+                .mapNotNull { item ->
+                    val data = item.item?.data ?: return@mapNotNull null
+                    val id = data.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val artistNames = data.artists?.items.orEmpty().mapNotNull { it.profile?.name }
+                    val matches =
+                        matchesCanvasTrack(
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            durationMs = durationMs,
+                            foundTitle = data.name,
+                            foundArtist = artistNames.joinToString(", "),
+                            foundAlbum = data.albumOfTrack?.name,
+                            foundDurationMs = data.duration?.totalMilliseconds?.toLong(),
+                            primaryArtist = primaryArtist,
+                            foundPrimaryArtist = artistNames.firstOrNull(),
+                        )
+                    if (matches) id else null
+                }.distinct()
 
-        val spotifyTrackId = track?.item?.data?.id
-        if (spotifyTrackId.isNullOrBlank()) {
-            Timber.tag(TAG).d("no usable Spotify track id for $videoId '$title'")
+        if (matchedIds.isEmpty()) {
+            Timber.tag(TAG).d(
+                "no Spotify candidate matched '$title' / '$artist' for $videoId out of ${items.size}; treating as no canvas",
+            )
             return Outcome.CleanNegative
         }
         Timber.tag(TAG).d(
-            "picked Spotify track $spotifyTrackId ('${track.item?.data?.name}') for $videoId " +
-                "'$title' out of ${items.size} candidate(s)",
+            "matched Spotify track(s) $matchedIds for $videoId '$title' out of ${items.size} candidate(s)",
         )
 
+        var sawCleanAnswer = false
+        var transportCause: FailureCause? = null
+
+        for (spotifyTrackId in matchedIds) {
+            if (loggedInTokens != null) {
+                when (val direct = directCanvas(spotifyTrackId, loggedInTokens)) {
+                    is DirectOutcome.Found -> {
+                        Timber.tag(TAG).d("canvas for $videoId: ${direct.result.canvasUrl}")
+                        writeVideoToCache(direct.result)
+                        return Outcome.Success(direct.result)
+                    }
+
+                    DirectOutcome.CleanNegative -> sawCleanAnswer = true
+                    is DirectOutcome.Failure -> if (transportCause == null) transportCause = direct.cause
+                }
+            }
+
+            when (val pub = publicIndexCanvas(spotifyTrackId)) {
+                is PublicOutcome.Found -> {
+                    val result = CanvasResult(isVideo = pub.url.contains(".mp4"), canvasUrl = pub.url)
+                    Timber.tag(TAG).d("canvas for $videoId from public index: ${result.canvasUrl}")
+                    writeVideoToCache(result)
+                    return Outcome.Success(result)
+                }
+
+                PublicOutcome.Miss -> sawCleanAnswer = true
+                is PublicOutcome.Unavailable -> if (transportCause == null) transportCause = pub.cause
+            }
+        }
+
+        // Nobody produced a Canvas. A clean answer from Spotify or an index along the
+        // way is still a successful *load* (it resets the failure counter under spec
+        // 9.2); only an all-transport-failure run counts as a failure.
+        return if (sawCleanAnswer) {
+            Outcome.CleanNegative
+        } else {
+            Outcome.Failure(transportCause ?: FailureCause.UNREACHABLE, countsAsFailure = hasLoginCookie)
+        }
+    }
+
+    private sealed interface DirectOutcome {
+        data class Found(val result: CanvasResult) : DirectOutcome
+
+        data object CleanNegative : DirectOutcome
+
+        data class Failure(val cause: FailureCause) : DirectOutcome
+    }
+
+    /** Spotify's own Canvas endpoint, logged-in tokens only. Never throws. */
+    private suspend fun directCanvas(
+        spotifyTrackId: String,
+        tokens: SpotifySessionRepository.SpotifyTokens,
+    ): DirectOutcome {
         val canvas =
             spotify
                 .getSpotifyCanvas(spotifyTrackId, tokens.personal, tokens.client)
@@ -299,19 +381,95 @@ class SpotifyCanvasRepository @Inject constructor(
                             else -> FailureCause.UNREACHABLE
                         }
                     Timber.tag(TAG).w(error, "canvas fetch failed for $spotifyTrackId ($cause)")
-                    return Outcome.Failure(cause)
+                    return DirectOutcome.Failure(cause)
                 }
 
-        val result =
-            canvas.toCanvasResult()
-                ?: run {
-                    Timber.tag(TAG).d("no canvas on Spotify for track $spotifyTrackId (clean negative)")
-                    return Outcome.CleanNegative
-                }
+        val result = canvas.toCanvasResult() ?: return DirectOutcome.CleanNegative
+        if (!isTrustedCanvasUrl(result.canvasUrl)) {
+            Timber.tag(TAG).w("Spotify returned a Canvas URL off Spotify's CDN for $spotifyTrackId; ignoring it")
+            return DirectOutcome.CleanNegative
+        }
+        return DirectOutcome.Found(result)
+    }
 
-        Timber.tag(TAG).d("canvas for $videoId: ${result.canvasUrl}")
-        writeVideoToCache(result)
-        return Outcome.Success(result)
+    private sealed interface PublicOutcome {
+        data class Found(val url: String) : PublicOutcome
+
+        /** At least one index answered normally and had no Canvas for this track. */
+        data object Miss : PublicOutcome
+
+        /** Neither index produced a usable answer. */
+        data class Unavailable(val cause: FailureCause) : PublicOutcome
+    }
+
+    /**
+     * The Canvas URL for [spotifyTrackId] from the public indexes: Spicy Lyrics first,
+     * Aura second (upstream's order). Blocking HTTP - [getCanvas] already runs this on
+     * Dispatchers.IO. Never throws; a URL is only handed back after the trusted-CDN
+     * check, because these servers are third parties.
+     */
+    private fun publicIndexCanvas(spotifyTrackId: String): PublicOutcome {
+        if (!SPOTIFY_TRACK_ID_REGEX.matches(spotifyTrackId)) {
+            Timber.tag(TAG).d("track id '$spotifyTrackId' is not a Spotify id shape; skipping public indexes")
+            return PublicOutcome.Miss
+        }
+
+        var answered = false
+        var failure: FailureCause? = null
+
+        // 1. Spicy Lyrics canvasstore.
+        try {
+            val request =
+                Request
+                    .Builder()
+                    .url(SPICY_CANVAS_BASE_URL + spotifyTrackId)
+                    .header("Accept", "application/json")
+                    .build()
+            indexHttp.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    answered = true
+                    val url = response.body?.string()?.let { parseSpicyCanvasUrl(it, spotifyTrackId) }
+                    if (isTrustedCanvasUrl(url)) return PublicOutcome.Found(url.orEmpty())
+                    Timber.tag(TAG).d("Spicy Lyrics had no trusted canvas for $spotifyTrackId")
+                } else if (response.code == 404) {
+                    answered = true
+                } else {
+                    failure = if (response.code >= 500) FailureCause.SERVER_ERROR else FailureCause.UNREACHABLE
+                    Timber.tag(TAG).w("Spicy Lyrics lookup failed for $spotifyTrackId (HTTP ${response.code})")
+                }
+            }
+        } catch (e: Exception) {
+            failure = FailureCause.UNREACHABLE
+            Timber.tag(TAG).w(e, "Spicy Lyrics lookup failed for $spotifyTrackId")
+        }
+
+        // 2. Aura Music.
+        try {
+            val request =
+                Request
+                    .Builder()
+                    .url("$AURA_CANVAS_URL?trackId=$spotifyTrackId")
+                    .header("Accept", "application/json")
+                    .build()
+            indexHttp.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    answered = true
+                    val url = response.body?.string()?.let { parseAuraCanvasUrl(it) }
+                    if (isTrustedCanvasUrl(url)) return PublicOutcome.Found(url.orEmpty())
+                    Timber.tag(TAG).d("Aura had no trusted canvas for $spotifyTrackId")
+                } else if (response.code == 404) {
+                    answered = true
+                } else {
+                    failure = if (response.code >= 500) FailureCause.SERVER_ERROR else FailureCause.UNREACHABLE
+                    Timber.tag(TAG).w("Aura lookup failed for $spotifyTrackId (HTTP ${response.code})")
+                }
+            }
+        } catch (e: Exception) {
+            failure = FailureCause.UNREACHABLE
+            Timber.tag(TAG).w(e, "Aura lookup failed for $spotifyTrackId")
+        }
+
+        return if (answered) PublicOutcome.Miss else PublicOutcome.Unavailable(failure ?: FailureCause.UNREACHABLE)
     }
 
     /**
@@ -427,7 +585,13 @@ class SpotifyCanvasRepository @Inject constructor(
     ) {
         val kind = outcome.kind
         val previous = readIndex()[videoId] ?: CanvasCacheEntry()
-        val decision = decideCacheUpdate(kind, previous.noCanvasAttempts)
+        var decision = decideCacheUpdate(kind, previous.noCanvasAttempts)
+        // Anonymous-path failures cache nothing (same as any transport failure) but also
+        // must not advance the notification counter - see Outcome.Failure.
+        val failure = outcome as? Outcome.Failure
+        if (failure != null && !failure.countsAsFailure) {
+            decision = decision.copy(failuresDelta = 0)
+        }
 
         when (kind) {
             OutcomeKind.SUCCESS -> {

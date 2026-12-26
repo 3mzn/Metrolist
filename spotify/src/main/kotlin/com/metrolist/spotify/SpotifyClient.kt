@@ -30,6 +30,7 @@
  */
 package com.metrolist.spotify
 
+import com.metrolist.spotify.auth.SpotifyAnonymousTotp
 import com.metrolist.spotify.curl.CurlLogger
 import com.metrolist.spotify.encoding.brotli
 import com.metrolist.spotify.model.body.CanvasBody
@@ -217,6 +218,33 @@ class SpotifyClient {
             header("Cookie", "sp_dc=$spdc")
         }
 
+    /**
+     * Anonymous access token, spotlib-style: `/api/token` with `reason=init`,
+     * `productType=web-player` and an embedded-secret TOTP (see
+     * `SpotifyAnonymousTotp`), and no cookie at all. Spotify answers with a token whose
+     * `isAnonymous` is true. Such a token can search (which is all the no-login Canvas
+     * fallback needs to find a track ID) but Spotify serves no Canvas to it - the Canvas
+     * itself then comes from the public indexes. Nothing in the logged-in flow calls
+     * this; that flow keeps its server-time TOTP + `sp_dc` cookie (see
+     * [getSpotifyAccessToken]).
+     *
+     * This replaced an unauthenticated `get_access_token` call that answered 403 from
+     * both the dev machine and the phone (verified on device, 2026-12-26).
+     */
+    suspend fun getSpotifyAnonymousToken(): io.ktor.client.statement.HttpResponse {
+        // One code for both params: computing it twice could straddle a 30s boundary
+        // and hand Spotify a totp/totpServer pair that disagree.
+        val code = SpotifyAnonymousTotp.code()
+        return spotifyClient.get(
+            "https://open.spotify.com/api/token?reason=init&productType=web-player" +
+                "&totp=$code&totpServer=$code&totpVer=${SpotifyAnonymousTotp.VERSION}",
+        ) {
+            userAgent(ANONYMOUS_USER_AGENT)
+            header("Accept", "*/*")
+            header("Referer", "https://open.spotify.com/")
+        }
+    }
+
     suspend fun getSpotifyLyrics(
         token: String,
         clientToken: String,
@@ -316,5 +344,8 @@ class SpotifyClient {
 
     companion object {
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/74.0.3729.157 Safari/537.36"
+
+        /** spotlib's anonymous-session UA; the one its token mint is device-verified with. */
+        const val ANONYMOUS_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0"
     }
 }

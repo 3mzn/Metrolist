@@ -2550,3 +2550,54 @@ passwords are not in the repo and the `apksigner.bat` colon-vs-space gotcha.
   that fixes CI — but the user has decided CI is not wanted, so it is left exactly as it is.
 - **`LASTFM_API_KEY` / `LASTFM_SECRET` are absent.** Also never needed: both default to `""` and
   `App.kt` handles empty, so LastFM scrobbling is silently inert in locally built APKs. Unchanged.
+
+#### 14.1s — no-login Canvas: anonymous search + public indexes (2026-12-26)
+
+**User decision, all eight points answered explicitly before starting.** Upstream Metrolist's
+no-login path (`DirectCanvasProvider`) transplanted into this fork's existing SimpMusic-based
+stack, adapting its logic rather than its KMP scaffolding or its spotlib dependency:
+
+1. **Fallback triggers:** both cases - not logged in, *or* logged in but Spotify serves no
+   Canvas / the direct request fails.
+2. **Track matcher on both paths:** upstream's `matches()` (title word similarity ≥ 0.75,
+   exact artist word-set or primary-artist match, duration within ±10 s when known, album
+   similarity ≥ 0.5 when known) now gates every search hit. This **supersedes 14.1e's verbatim
+   first-hit pick**, whose duration branch was unreachable (ms vs seconds); the search query
+   scrub is untouched.
+3. **Anonymous search:** new `getSpotifyAnonymousToken()` in `:spotify`, spotlib-style exactly:
+   `/api/token?reason=init&productType=web-player` with an embedded-secret TOTP
+   (`SpotifyAnonymousTotp`, ported from spotlib's `Totp`, local time, version 61) and no cookie
+   at all. An anonymous token can search but Spotify serves it no Canvas - which is why the
+   indexes exist. Client token handling is shared with the logged-in flow via one extracted
+   helper; logged-in minting behaviour is unchanged. (First attempt used the unauthenticated
+   `get_access_token` endpoint - 403 from device and dev machine alike; replaced before
+   shipping. The spotlib mint was then verified live end-to-end: 200 anonymous token,
+   200 search, `albumOfTrack` present in the response.)
+4. **Public indexes:** Spicy Lyrics canvasstore first, Aura Music second, sequential.
+   Response shapes verified live on 2026-12-26; both index a Canvas as a `canvaz.scdn.co` URL.
+5. **Trusted-URL check:** HTTPS, port 443, no credentials, host `scdn.co` or a subdomain -
+   applied to index results *and* to Spotify's own answer.
+6. **Privacy gate:** the existing Canvas settings switch only. No new toggle, and the switch
+   is no longer disabled when signed out (AppearanceSettings), nor does the player hold-toast
+   demand login any more (Player).
+
+**Outcome policy under the new path.** Spec 9.2's guarantees are preserved: only clean answers
+(Spotify or an index saying "nothing") count toward the confirmed-empty cache; transport
+failures never cache a negative. Two additions: a clean answer from *any* stage makes the
+lookup a clean negative when nobody produced a Canvas, and anonymous-path failures carry
+`countsAsFailure = false` so a signed-out user's failures can never advance the failure
+notification counter (Outcome.Failure). The notification now fires only when everything failed
+*and* a login cookie exists, as decided.
+
+**Files:** `CanvasTrackMatcher.kt` + `PublicCanvasIndexes.kt` (new, pure logic, unit-tested:
+21 tests), `SpotifySessionRepository.anonymousTokens()`, `SpotifyCanvasRepository.resolve()`
+restructured into matcher loop → direct (logged-in only) → indexes, `:spotify` anonymous token,
+`SpotifySearchResponse.albumOfTrack` (nullable; the persisted query may not request it, and a
+missing album never rejects a candidate).
+
+**Known limits, stated plainly:** search still returns at most 3 candidates (the existing
+persisted query; upstream searches 10 through a different operation). The anonymous TOTP
+secret is embedded at version 61; when Spotify rotates it upstream (spotlib), this port must
+rotate with it - `SpotifyAnonymousTotpTest` pins the derivation so a drift fails loudly here
+rather than silently on device. Implemented, tests green, debug APK installed 2026-12-26;
+**awaiting device verification and commit instruction.**

@@ -71,7 +71,15 @@ data class SpotifySearchResponse(
                             val name: String? = null,
                             val artists: Artists? = null,
                             val duration: Duration? = null,
+                            // Present only when the persisted search query asks for it;
+                            // null otherwise, and the Canvas matcher treats a missing
+                            // album as "no evidence", never as a mismatch.
+                            val albumOfTrack: AlbumOfTrack? = null,
                         ) {
+                            @Serializable
+                            data class AlbumOfTrack(
+                                val name: String? = null,
+                            )
                             @Serializable
                             data class Duration(
                                 val totalMilliseconds: Int? = null,

@@ -96,6 +96,23 @@ class Spotify {
                 .body<ClientTokenResponse>()
         }
 
+    /**
+     * Anonymous access token (no login). Used only by the no-login Canvas fallback to
+     * search for a track ID. Fails when Spotify refuses or the body is not a token -
+     * a blank access token is treated as failure rather than handed to search.
+     */
+    suspend fun getAnonymousToken() =
+        runCatching {
+            val token =
+                spotifyClient
+                    .getSpotifyAnonymousToken()
+                    .body<PersonalTokenResponse>()
+            if (token.accessToken.isBlank()) {
+                throw IllegalStateException("anonymous token response carried no access token")
+            }
+            token
+        }
+
     suspend fun searchSpotifyTrack(
         query: String,
         authToken: String,

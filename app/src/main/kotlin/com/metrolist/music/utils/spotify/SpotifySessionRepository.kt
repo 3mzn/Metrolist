@@ -137,9 +137,6 @@ class SpotifySessionRepository @Inject constructor(
             val personalFresh =
                 personal.isNotBlank() &&
                     prefs[SpotifyPersonalTokenExpiresKey]?.let { it > now } == true
-            val clientFresh =
-                client.isNotBlank() &&
-                    prefs[SpotifyClientTokenExpiresKey]?.let { it > now } == true
 
             if (!personalFresh) {
                 // A stale sp_dc yields a valid-looking *anonymous* token rather than an
@@ -156,24 +153,65 @@ class SpotifySessionRepository @Inject constructor(
                 }
             }
 
-            if (!clientFresh) {
-                val minted = mintClientToken() ?: return@withContext null
-                client = minted.grantedToken.token
-                context.safeDataStoreEdit {
-                    it[SpotifyClientTokenKey] = client
-                    it[SpotifyClientTokenExpiresKey] =
-                        now + minted.grantedToken.expiresAfterSeconds * 1000L
-                }
-            }
+            client = freshOrMintedClientToken(now) ?: return@withContext null
 
             SpotifyTokens(personal = personal, client = client)
         }
+
+    /**
+     * Tokens for the no-login Canvas fallback: a fresh anonymous access token (no cookie
+     * involved) paired with a client token. The anonymous token can search Spotify for a
+     * track ID; it cannot fetch a Canvas, which then comes from the public indexes.
+     *
+     * The client token is shared with the logged-in flow (same stored value, same
+     * expiry handling) because minting one never required a login.
+     *
+     * Returns null when either mint fails - callers treat that as "no route to Spotify",
+     * exactly like a null from [validTokens].
+     */
+    suspend fun anonymousTokens(now: Long = System.currentTimeMillis()): SpotifyTokens? =
+        withContext(Dispatchers.IO) {
+            val client = freshOrMintedClientToken(now) ?: return@withContext null
+            val access = mintAnonymousToken()?.accessToken?.takeIf { it.isNotBlank() } ?: return@withContext null
+            SpotifyTokens(personal = access, client = client)
+        }
+
+    /**
+     * Returns the stored client token while it is still fresh, otherwise mints a new
+     * one, stores it with its expiry, and returns it - or null when Spotify refuses.
+     * Extracted from [validTokens] unchanged so the logged-in and anonymous paths share
+     * exactly one client-token behaviour.
+     */
+    private suspend fun freshOrMintedClientToken(now: Long): String? {
+        val prefs = context.dataStore.data.first()
+        val stored = prefs[SpotifyClientTokenKey].orEmpty()
+        val fresh =
+            stored.isNotBlank() &&
+                prefs[SpotifyClientTokenExpiresKey]?.let { it > now } == true
+        if (fresh) return stored
+
+        val minted = mintClientToken() ?: return null
+        val client = minted.grantedToken.token
+        context.safeDataStoreEdit {
+            it[SpotifyClientTokenKey] = client
+            it[SpotifyClientTokenExpiresKey] = now + minted.grantedToken.expiresAfterSeconds * 1000L
+        }
+        return client
+    }
 
     private suspend fun mintPersonalToken(cookie: String): PersonalTokenResponse? =
         Spotify()
             .getPersonalTokenWithTotp(cookie)
             .getOrElse {
                 Timber.tag(TAG).w(it, "personal token mint failed")
+                null
+            }
+
+    private suspend fun mintAnonymousToken(): PersonalTokenResponse? =
+        Spotify()
+            .getAnonymousToken()
+            .getOrElse {
+                Timber.tag(TAG).w(it, "anonymous token mint failed")
                 null
             }
 

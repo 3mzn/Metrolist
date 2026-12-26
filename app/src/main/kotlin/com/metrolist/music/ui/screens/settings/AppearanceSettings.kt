@@ -130,7 +130,6 @@ import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
 import com.metrolist.music.constants.SpotifyCanvasEnabledKey
-import com.metrolist.music.constants.SpotifySpdcKey
 import com.metrolist.music.constants.UseNewMiniPlayerDesignKey
 import com.metrolist.music.constants.UseNewPlayerDesignKey
 import com.metrolist.music.ui.component.DefaultDialog
@@ -364,10 +363,6 @@ fun AppearanceSettings(
             SpotifyCanvasEnabledKey,
             defaultValue = true,
         )
-    // The same signal the Spotify settings screen uses for "Logged in". Read directly because
-    // the repository's check is a suspend call and this gates a composable synchronously.
-    val spotifySpdc by rememberPreference(SpotifySpdcKey, "")
-    val spotifyLoggedIn = spotifySpdc.isNotBlank()
     val (swipeSensitivity, onSwipeSensitivityChange) =
         rememberPreference(
             SwipeSensitivityKey,
@@ -1898,22 +1893,13 @@ fun AppearanceSettings(
                         icon = painterResource(R.drawable.graphic_eq),
                         title = { Text(stringResource(R.string.canvas_enable)) },
                         description = {
-                            Text(
-                                stringResource(
-                                    if (spotifyLoggedIn) {
-                                        R.string.canvas_enable_description
-                                    } else {
-                                        R.string.canvas_login_required_subtitle
-                                    },
-                                ),
-                            )
+                            // No login subtitle any more: Canvas works signed out via the
+                            // anonymous + public-index fallback (2026-12-26 decision), so
+                            // nothing is missing when logged out.
+                            Text(stringResource(R.string.canvas_enable_description))
                         },
                         trailingContent = {
                             Switch(
-                                // Greyed rather than hidden (spec 8.2): a switch you cannot find
-                                // gives no reason, whereas a visible-but-disabled one plus a
-                                // subtitle says exactly what is missing and why.
-                                enabled = spotifyLoggedIn,
                                 checked = canvasEnabled,
                                 onCheckedChange = onCanvasEnabledChange,
                                 thumbContent = {
@@ -1928,16 +1914,7 @@ fun AppearanceSettings(
                                 },
                             )
                         },
-                        // Tappable even when disabled, and it navigates to login (spec 8.2): the
-                        // only way to fix a greyed switch is to log in, so the row is the way
-                        // there rather than a dead end.
-                        onClick = {
-                            if (spotifyLoggedIn) {
-                                onCanvasEnabledChange(!canvasEnabled)
-                            } else {
-                                navController.navigate("settings/integrations/spotify")
-                            }
-                        },
+                        onClick = { onCanvasEnabledChange(!canvasEnabled) },
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.palette),
