@@ -164,6 +164,15 @@ object SongMatch {
         }
     }
 
+    /**
+     * Untimed lyrics under the wanted title by someone else (a cover's, as Bini and
+     * LyricsPlus file a cover "under the song's own title"): the words are the song's,
+     * and without timings the other recording doesn't matter. Taken only with no
+     * length that's off.
+     */
+    fun sameWordsUntimed(wantedTitle: String, wantedDurationSec: Int, foundTitle: String?, foundDurationSec: Double?): Boolean =
+        title(foundTitle, wantedTitle) == Verdict.MATCH && length(wantedDurationSec, foundDurationSec) != Verdict.MISMATCH
+
     fun fits(
         wantedTitle: String,
         wantedArtist: String?,
@@ -216,4 +225,19 @@ object Editions {
     fun metaTag(text: String, name: String): String? =
         Regex("^\\[${Regex.escape(name)}:(.*)]\\s*$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
             .find(text)?.groupValues?.get(1)?.trim()
+}
+
+/**
+ * Credit lines that lyric files carry as timed lines ("Lyrics by: …", "Composed by: …",
+ * 作词：…, 制作人：…) and that must never be sung along to. Ported from Prism (GPL-3.0).
+ * Callers pass the line's text with any timing tags already removed.
+ */
+object LyricsCredits {
+    // Verbatim from Prism's Lyrics.kt creditLine.
+    private val creditLine = Regex(
+        "^(\\s*(lyrics?|words|composed|composer|written|writer|produced|producer|arranged|music|mixed|mastered|vocals?)\\s*(by)?\\s*[:：]|.*(作词|作曲|编曲|制作人|制作|混音|母带|和声|吉他|贝斯|鼓)\\s*[:：]).*",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isCredit(text: String): Boolean = creditLine.matches(text.trim())
 }

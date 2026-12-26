@@ -181,8 +181,8 @@ object LyricsPlusProvider : LyricsProvider {
         val response = client.get("$url/v2/lyrics/get") {
             parameter("title", title)
             parameter("artist", artist)
-            // LyricsPlus expects duration in seconds, while MediaMetadata stores milliseconds.
-            if (duration > 0) parameter("duration", duration / 1000)
+            // MediaMetadata.duration is in seconds, which is what LyricsPlus expects.
+            if (duration > 0) parameter("duration", duration)
             if (!album.isNullOrBlank()) parameter("album", album)
         }
         if (response.status == HttpStatusCode.OK) response.body<LyricsPlusResponse>() else null
@@ -269,7 +269,7 @@ object LyricsPlusProvider : LyricsProvider {
         // First result with a URL that is this song (title + artist, then length).
         // Falls back to a title/artist-only match if units differ, then to any URL.
         val withUrl = payload.results.filter { !it.lyricsUrl.isNullOrBlank() }
-        val wantedSec = if (duration > 0) duration / 1000 else 0
+        val wantedSec = duration.coerceAtLeast(0)
         val selectedResult =
             withUrl.firstOrNull {
                 SongMatch.fits(title, listOf(artist), wantedSec, it.track_name, listOfNotNull(it.artist_name), it.duration?.toDouble())

@@ -230,7 +230,14 @@ fun ExperimentalLyrics(
     val mergedLyricsList by lyricsViewModel.mergedLyricsList.collectAsStateWithLifecycle()
 
     LaunchedEffect(lyrics, enabledLanguages, romanizeCyrillicByLine, showIntervalIndicator) {
-        lyricsViewModel.processLyrics(lyrics, enabledLanguages, romanizeCyrillicByLine, showIntervalIndicator)
+        lyricsViewModel.processLyrics(
+            lyrics,
+            enabledLanguages,
+            romanizeCyrillicByLine,
+            showIntervalIndicator,
+            songId = lyricsEntity?.id,
+            providerName = lyricsEntity?.provider,
+        )
     }
 
     val isSynced = remember(lyrics) { lyricsTextLooksSynced(lyrics) }

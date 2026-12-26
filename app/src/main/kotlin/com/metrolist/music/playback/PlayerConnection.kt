@@ -16,7 +16,9 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.STATE_ENDED
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
+import com.metrolist.music.constants.LyricsProviderOrderKey
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
+import com.metrolist.music.constants.lyricsChoiceKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
 import com.metrolist.music.constants.SleepTimerDefaultKey
 import com.metrolist.music.constants.SleepTimerEnabledKey
@@ -31,6 +33,8 @@ import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.withUpdatedMetadata
+import com.metrolist.music.lyrics.LyricsProviderRegistry
+import com.metrolist.music.lyrics.LyricsSelection
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.queues.Queue
@@ -170,7 +174,18 @@ class PlayerConnection(
         }.stateIn(scope, SharingStarted.Lazily, null)
     val currentLyrics =
         mediaMetadata.flatMapLatest { mediaMetadata ->
-            database.lyrics(mediaMetadata?.id)
+            val songId = mediaMetadata?.id
+            combine(database.lyricsRows(songId), context.dataStore.data) { rows, prefs ->
+                val orderedNames =
+                    LyricsProviderRegistry
+                        .getOrderedProviders(prefs[LyricsProviderOrderKey].orEmpty())
+                        .map { it.name }
+                LyricsSelection.pick(
+                    rows,
+                    songId?.let { prefs[lyricsChoiceKey(it)] },
+                    orderedNames,
+                )
+            }
         }.stateIn(scope, SharingStarted.Lazily, null)
     val currentFormat =
         mediaMetadata.flatMapLatest { mediaMetadata ->

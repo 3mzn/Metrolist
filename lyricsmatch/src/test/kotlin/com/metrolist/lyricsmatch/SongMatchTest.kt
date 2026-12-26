@@ -70,6 +70,16 @@ class SongMatchTest {
     }
 
     @Test
+    fun creditLinesAreDetected() {
+        assertTrue(LyricsCredits.isCredit("Lyrics by: Rayshawn Bennett"))
+        assertTrue(LyricsCredits.isCredit("Composed by: Rayshawn Bennett/Thomas"))
+        assertTrue(LyricsCredits.isCredit("作词：张三"))
+        assertTrue(LyricsCredits.isCredit("制作人：李四"))
+        assertFalse(LyricsCredits.isCredit("I got my driver's license last week"))
+        assertFalse(LyricsCredits.isCredit("Music is my life"))
+    }
+
+    @Test
     fun metaTagExtraction() {
         val text = "[ti:Thriller(Single Version)]\n[ar:Michael Jackson]\n[00:01.00]line"
         assertTrue(Editions.metaTag(text, "ti") == "Thriller(Single Version)")

@@ -5,10 +5,13 @@
 
 package com.metrolist.music.viewmodels
 
+import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.metrolist.music.constants.lyricsChoiceKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.Song
@@ -16,7 +19,9 @@ import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.lyrics.LyricsResult
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +36,7 @@ import javax.inject.Inject
 class LyricsMenuViewModel
 @Inject
 constructor(
+    @ApplicationContext private val context: Context,
     private val lyricsHelper: LyricsHelper,
     val database: MusicDatabase,
     private val networkConnectivity: NetworkConnectivityObserver,
@@ -89,17 +95,25 @@ constructor(
         job = null
     }
 
+    /** Remembers which source the listener picked for a song; it wins on future plays. */
+    fun chooseProvider(songId: String, providerName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                context.dataStore.edit { it[lyricsChoiceKey(songId)] = providerName }
+            }
+        }
+    }
+
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
     ) {
-        database.query {
-            lyricsEntity?.let(::delete)
-            val lyricsWithProvider =
-                runBlocking {
-                    lyricsHelper.getLyrics(mediaMetadata)
-                }
-            upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+        // Drop every source's cached row for the song, then let LyricsHelper fetch
+        // fresh (it persists per-source rows itself). Forgetting the old entity is
+        // covered by deleteLyricsById.
+        viewModelScope.launch(Dispatchers.IO) {
+            database.query { deleteLyricsById(mediaMetadata.id) }
+            lyricsHelper.getLyrics(mediaMetadata)
         }
     }
 }

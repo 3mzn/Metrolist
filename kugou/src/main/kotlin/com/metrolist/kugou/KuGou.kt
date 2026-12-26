@@ -2,6 +2,7 @@ package com.metrolist.kugou
 
 import com.metrolist.kugou.models.DownloadLyricsResponse
 import com.metrolist.lyricsmatch.Editions
+import com.metrolist.lyricsmatch.LyricsCredits
 import com.metrolist.lyricsmatch.SongMatch
 import com.metrolist.kugou.models.Keyword
 import com.metrolist.kugou.models.SearchLyricsResponse
@@ -189,6 +190,12 @@ object KuGou {
             }
             if (cur.isNotEmpty()) words += wordStart to cur.toString()
             if (words.isEmpty()) continue
+
+            val gluedText = words.joinToString("") { it.second }.trim()
+            // KRC files carry credits ("Lyrics by: …", 作词：…) as timed lines, and
+            // sometimes a "Title - Artist" card before the song starts: never sung.
+            if (LyricsCredits.isCredit(gluedText)) continue
+            if (!any && lineStart < 1000 && gluedText.contains(" - ")) continue
 
             out.append('[').append(formatLrcTime(lineStart)).append(']')
             words.forEach { (t, w) -> out.append('<').append(formatLrcTime(t)).append('>').append(w) }

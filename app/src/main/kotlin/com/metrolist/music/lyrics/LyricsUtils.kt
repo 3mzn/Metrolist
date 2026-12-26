@@ -11,6 +11,7 @@ import com.github.promeg.pinyinhelper.Pinyin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 
 val LINE_REGEX = "((\\[\\d\\d:\\d\\d\\.\\d{2,3}\\] ?)+)(.*)".toRegex()
 val TIME_REGEX = "\\[(\\d\\d):(\\d\\d)\\.(\\d{2,3})\\]".toRegex()
@@ -59,13 +60,18 @@ object LyricsUtils {
             }
 
             val lowerText = textContent.lowercase(Locale.getDefault())
-            
+
+            // Rich-sync lines still carry <mm:ss.xx> word tags at this point, which hid
+            // credits like "Lyrics by: …" / "Composed by: …" from the checks below.
+            val untagged = textContent.replace(Regex("<[^>]*>"), "").trim()
+
             val isCredit = lowerText.startsWith("synced by") ||
                     lowerText.startsWith("lyrics by") ||
                     lowerText.startsWith("music by") ||
                     lowerText.startsWith("arranged by") ||
-                    (lowerText.startsWith("[") && lowerText.endsWith("]") && lowerText.length < 40 && lowerText.contains("synced by"))
-            
+                    (lowerText.startsWith("[") && lowerText.endsWith("]") && lowerText.length < 40 && lowerText.contains("synced by")) ||
+                    com.metrolist.lyricsmatch.LyricsCredits.isCredit(untagged)
+
             !isCredit
         }.joinToString("\n")
     }
@@ -460,19 +466,72 @@ object LyricsUtils {
         } else {
             parseStandardLyrics(lines)
         }
-        if (offsetMs == 0L) return parsed
-        val offsetSec = offsetMs / 1000.0
-        return parsed.map { entry ->
-            entry.copy(
-                time = (entry.time - offsetMs).coerceAtLeast(0L),
-                words = entry.words?.map { word ->
-                    word.copy(
-                        startTime = (word.startTime - offsetSec).coerceAtLeast(0.0),
-                        endTime = (word.endTime - offsetSec).coerceAtLeast(0.0),
-                    )
-                },
-            )
-        }.sorted()
+        val shifted = if (offsetMs == 0L) {
+            parsed
+        } else {
+            val offsetSec = offsetMs / 1000.0
+            parsed.map { entry ->
+                entry.copy(
+                    time = (entry.time - offsetMs).coerceAtLeast(0L),
+                    words = entry.words?.map { word ->
+                        word.copy(
+                            startTime = (word.startTime - offsetSec).coerceAtLeast(0.0),
+                            endTime = (word.endTime - offsetSec).coerceAtLeast(0.0),
+                        )
+                    },
+                )
+            }.sorted()
+        }
+        // Credits carried as timed lines ("Lyrics by: …", 作词：…) are dropped here,
+        // in the parser, exactly as Prism's Lrc/WordFormat parsers do.
+        val withoutCredits = shifted.filterNot { com.metrolist.lyricsmatch.LyricsCredits.isCredit(it.text) }
+        return demoteBogusWordTimings(withoutCredits)
+    }
+
+    /**
+     * Word timings that aren't the words' own — stamped outside their line, out of
+     * order, or every word the same length back-to-back (the line's time shared out
+     * evenly rather than sung) — are dropped, leaving the lines to display plainly.
+     * Adapted from Prism's WordTiming.checked (GPL-3.0).
+     */
+    private fun demoteBogusWordTimings(entries: List<LyricsEntry>): List<LyricsEntry> {
+        val timed = entries.filter { !it.isBackground && !it.text.isBlank() && it.words.orEmpty().size >= 2 }
+        if (timed.isEmpty()) return entries
+
+        fun lineEndMs(entry: LyricsEntry): Long {
+            val idx = entries.indexOf(entry)
+            return entries.drop(idx + 1).firstOrNull { !it.isBackground }?.time ?: (Long.MAX_VALUE / 2)
+        }
+
+        fun fitsItsLine(entry: LyricsEntry): Boolean {
+            val words = entry.words.orEmpty()
+            val end = lineEndMs(entry)
+            var last = entry.time - 1000L
+            for (w in words) {
+                val startMs = (w.startTime * 1000).toLong()
+                val endMs = (w.endTime * 1000).toLong()
+                if (endMs < startMs) return false
+                if (startMs < entry.time - 1000L || startMs > end + 1000L) return false
+                if (startMs < last - 50L) return false
+                last = startMs
+            }
+            return true
+        }
+
+        fun sharedOut(entry: LyricsEntry): Boolean {
+            val words = entry.words.orEmpty()
+            val lengths = words.map { ((it.endTime - it.startTime) * 1000).toLong() }
+            if (lengths.any { it <= 0 }) return false
+            val same = (lengths.max() - lengths.min()) <= 2L
+            val joined = words.zipWithNext().all { (a, b) -> abs((b.startTime - a.endTime) * 1000).toLong() <= 2L }
+            return same && joined
+        }
+
+        val badShare = timed.count { !fitsItsLine(it) }.toDouble() / timed.size
+        val evenLines = timed.filter { it.words.orEmpty().size >= 3 }
+        val evenShare = if (evenLines.size < 3) 0.0 else evenLines.count(::sharedOut).toDouble() / evenLines.size
+        if (badShare < 0.3 && evenShare < 0.7) return entries
+        return entries.map { if (it.words.isNullOrEmpty()) it else it.copy(words = null) }
     }
 
     /**

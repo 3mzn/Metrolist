@@ -5,25 +5,39 @@
 
 package com.metrolist.music.viewmodels
 
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
 import com.metrolist.music.lyrics.LyricsEntry
 import com.metrolist.music.lyrics.LyricsUtils
+import com.metrolist.music.lyrics.LyricsWordTiming
 import com.metrolist.music.ui.component.LyricsListItem
+import com.metrolist.music.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @HiltViewModel
-class LyricsViewModel @Inject constructor() : ViewModel() {
+class LyricsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val database: MusicDatabase,
+) : ViewModel() {
     companion object {
         private val timestampRegex = Regex("\\[\\d{1,2}:\\d{2}")
+        private const val OTHER_SONG = "other"
+        private const val MIN_LINES_IN_COMMON = 0.4
+        private const val RECHECK_SHIFT_MS = 7 * 86_400_000L
     }
 
     private var processJob: kotlinx.coroutines.Job? = null
@@ -38,7 +52,9 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
         lyrics: String?,
         enabledLanguages: List<String>,
         romanizeCyrillicByLine: Boolean,
-        showIntervalIndicator: Boolean
+        showIntervalIndicator: Boolean,
+        songId: String? = null,
+        providerName: String? = null,
     ) {
         processJob?.cancel()
         processJob = viewModelScope.launch {
@@ -50,7 +66,16 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
                     val parsedLines = if (isLrc) LyricsUtils.parseLyrics(lyrics) else emptyList()
                     
                     if (parsedLines.isNotEmpty()) {
-                        listOf(LyricsEntry.HEAD_LYRICS_ENTRY) + parsedLines
+                        val aligned =
+                            if (songId != null && providerName != null &&
+                                providerName != "Embedded" && providerName != "Manual" &&
+                                parsedLines.any { !it.words.isNullOrEmpty() }
+                            ) {
+                                alignWordTimings(parsedLines, songId, providerName)
+                            } else {
+                                parsedLines
+                            }
+                        listOf(LyricsEntry.HEAD_LYRICS_ENTRY) + aligned
                     } else {
                         // Fallback for unsynced or invalid LRC
                         val baseTime = 1000000L
@@ -81,6 +106,51 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
                 }
             }
         }
+    }
+
+    /**
+     * Lines word timings up with the song's saved line-timed lyrics when they disagree
+     * by one steady amount, and remembers the result per song+source. Word lyrics
+     * sharing almost nothing with a line-timed reference are another song's: shown
+     * by their lines instead. Reference is a saved copy only — no network here.
+     */
+    private suspend fun alignWordTimings(
+        lines: List<LyricsEntry>,
+        songId: String,
+        providerName: String,
+    ): List<LyricsEntry> {
+        fun demoted() = lines.map { if (it.words.isNullOrEmpty()) it else it.copy(words = null) }
+
+        val key = stringPreferencesKey("wordShift_$songId|$providerName")
+        val kept = runCatching { context.dataStore.data.first()[key] }.getOrNull()
+        if (kept == OTHER_SONG) return demoted()
+        kept?.toLongOrNull()?.let { shift ->
+            return if (shift == 0L) lines else LyricsWordTiming.shifted(lines, -shift)
+        }
+        val asked = kept?.removePrefix("?")?.toLongOrNull()
+        if (asked != null && System.currentTimeMillis() - asked < RECHECK_SHIFT_MS) return lines
+
+        val rows = runCatching { database.lyricsRowsOnce(songId) }.getOrDefault(emptyList())
+        val referenceProviders = listOf("YouTube Music", "LrcLib")
+        val referenceRow = rows
+            .sortedBy { referenceProviders.indexOf(it.provider).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
+            .firstOrNull { LyricsUtils.getLyricsQuality(it.lyrics) == 2 }
+        if (referenceRow == null) {
+            runCatching {
+                context.dataStore.edit { it[key] = "?${System.currentTimeMillis()}" }
+            }
+            return lines
+        }
+        val reference = LyricsUtils.parseLyrics(referenceRow.lyrics)
+
+        val share = LyricsWordTiming.linesInCommon(lines, reference)
+        if (share != null && share < MIN_LINES_IN_COMMON) {
+            runCatching { context.dataStore.edit { it[key] = OTHER_SONG } }
+            return demoted()
+        }
+        val shift = LyricsWordTiming.offsetAgainst(lines, reference) ?: 0L
+        runCatching { context.dataStore.edit { it[key] = shift.toString() } }
+        return if (shift == 0L) lines else LyricsWordTiming.shifted(lines, -shift)
     }
 
     private fun updateMergedList(lines: List<LyricsEntry>, showIntervalIndicator: Boolean) {

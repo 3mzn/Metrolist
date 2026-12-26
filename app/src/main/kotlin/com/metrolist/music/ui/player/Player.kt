@@ -176,6 +176,7 @@ import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.lyrics.LyricsSelection
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.component.BottomSheet
 import com.metrolist.music.ui.component.BottomSheetState
@@ -2449,10 +2450,8 @@ fun InlineLyricsView(
                             com.metrolist.music.di.LyricsHelperEntryPoint::class.java,
                         )
                     val lyricsHelper = entryPoint.lyricsHelper()
-                    val fetchedLyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
-                    database.query {
-                        upsert(LyricsEntity(mediaMetadata.id, fetchedLyricsWithProvider.lyrics, fetchedLyricsWithProvider.provider))
-                    }
+                    // LyricsHelper persists per-source rows itself; nothing to upsert here.
+                    lyricsHelper.getLyrics(mediaMetadata)
                 } catch (e: Exception) {
                     // Handle error
                 }
@@ -2481,18 +2480,15 @@ fun InlineLyricsView(
         if (!showLyrics || !appInForeground || !isActive) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             try {
-                val existing = database.lyrics(nextId).first()
-                if (existing != null) return@withContext
+                val existing = database.lyricsRowsOnce(nextId)
+                if (existing.any { LyricsSelection.isSuccess(it) }) return@withContext
                 val entryPoint =
                     EntryPointAccessors.fromApplication(
                         context.applicationContext,
                         com.metrolist.music.di.LyricsHelperEntryPoint::class.java,
                     )
                 val lyricsHelper = entryPoint.lyricsHelper()
-                val fetched = lyricsHelper.getLyrics(nextMetadata)
-                database.query {
-                    upsert(LyricsEntity(nextId, fetched.lyrics, fetched.provider))
-                }
+                lyricsHelper.getLyrics(nextMetadata)
             } catch (_: Exception) {
             }
         }

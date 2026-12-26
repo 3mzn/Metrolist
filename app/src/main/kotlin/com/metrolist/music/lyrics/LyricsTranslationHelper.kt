@@ -238,7 +238,11 @@ object LyricsTranslationHelper {
                         // overwrite them with a stale empty entity (e.g. after an untranslate race).
                         if (songId.isNotBlank() && database != null) {
                             try {
-                                val currentLyrics = database.lyrics(songId).first()
+                                val currentLyrics = LyricsSelection.pick(
+                                    database.lyricsRowsOnce(songId),
+                                    null,
+                                    LyricsProviderRegistry.getDefaultProviderOrder().mapNotNull { LyricsProviderRegistry.getProviderByName(it)?.name },
+                                )
                                 if (currentLyrics != null && currentLyrics.translatedLyrics.isNullOrBlank()) {
                                     database.query {
                                         upsert(
@@ -388,7 +392,11 @@ object LyricsTranslationHelper {
                             // Save to database if songId is provided
                             if (songId.isNotBlank() && database != null) {
                                 try {
-                                    val currentLyrics = database.lyrics(songId).first()
+                                    val currentLyrics = LyricsSelection.pick(
+                                        database.lyricsRowsOnce(songId),
+                                        null,
+                                        LyricsProviderRegistry.getDefaultProviderOrder().mapNotNull { LyricsProviderRegistry.getProviderByName(it)?.name },
+                                    )
                                     if (currentLyrics != null) {
                                         database.query {
                                             upsert(

@@ -824,26 +824,33 @@ interface DatabaseDao {
     @Query("SELECT * FROM format WHERE id = :id")
     suspend fun formatOnce(id: String?): FormatEntity?
 
+    /** Every source's cached lyrics row for [id] (per-source cache, DB v41+). */
+    @Query("SELECT * FROM lyrics WHERE id = :id")
+    fun lyricsRows(id: String?): Flow<List<LyricsEntity>>
+
+    /** One-shot [lyricsRows] for collectors that only need the current rows. */
     @Transaction
     @Query("SELECT * FROM lyrics WHERE id = :id")
-    fun lyrics(id: String?): Flow<LyricsEntity?>
+    suspend fun lyricsRowsOnce(id: String?): List<LyricsEntity>
 
     @Query("DELETE FROM lyrics WHERE id = :songId")
     fun deleteLyricsById(songId: String)
 
     /**
-     * Downloaded, non-episode songs with no lyrics row (neither lyrics nor the
-     * not-found marker). Drives the Storage settings status line for lyrics warming.
+     * Downloaded, non-episode songs with neither a successful lyrics row nor a
+     * not-found marker from any source. Drives the Storage settings status line
+     * for lyrics warming.
      */
     @Query("SELECT COUNT(*) FROM song WHERE dateDownload IS NOT NULL AND (isEpisode = 0 OR isEpisode IS NULL) AND NOT EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id)")
     fun downloadedSongsMissingLyricsCount(): Flow<Int>
 
     /**
-     * Downloaded songs whose lyrics row is the not-found marker: providers were queried
-     * (with retries) and genuinely have no lyrics. Distinct from [downloadedSongsMissingLyricsCount],
-     * which counts rows still waiting for a fetch.
+     * Downloaded songs where every source has answered "no lyrics" (empty or
+     * not-found marker rows only, no successful row from any source). Distinct
+     * from [downloadedSongsMissingLyricsCount], which counts songs no source has
+     * been asked about yet.
      */
-    @Query("SELECT COUNT(*) FROM song WHERE dateDownload IS NOT NULL AND (isEpisode = 0 OR isEpisode IS NULL) AND EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id AND lyrics.lyrics = :notFound)")
+    @Query("SELECT COUNT(*) FROM song WHERE dateDownload IS NOT NULL AND (isEpisode = 0 OR isEpisode IS NULL) AND EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id AND (lyrics.lyrics = :notFound OR lyrics.lyrics = '')) AND NOT EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id AND lyrics.lyrics <> :notFound AND lyrics.lyrics <> '')")
     fun downloadedSongsLyricsNotFoundCount(notFound: String): Flow<Int>
 
     @Transaction

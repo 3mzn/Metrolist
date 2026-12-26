@@ -7,16 +7,17 @@ package com.metrolist.music.db.entities
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.PrimaryKey
 
-@Entity(tableName = "lyrics")
+@Entity(tableName = "lyrics", primaryKeys = ["id", "provider"])
 data class LyricsEntity(
-    @PrimaryKey val id: String,
+    val id: String,
     val lyrics: String,
     @ColumnInfo(defaultValue = "Unknown") val provider: String = "Unknown",
     @ColumnInfo(defaultValue = "") val translatedLyrics: String = "",
     @ColumnInfo(defaultValue = "") val translationLanguage: String = "",
     @ColumnInfo(defaultValue = "") val translationMode: String = "",
+    /** When this source's answer was fetched (0 = legacy row predating per-source caching). */
+    @ColumnInfo(defaultValue = "0") val fetchedAt: Long = 0,
 ) {
     companion object {
         const val LYRICS_NOT_FOUND = "LYRICS_NOT_FOUND"

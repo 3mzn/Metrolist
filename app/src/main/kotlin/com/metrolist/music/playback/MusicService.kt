@@ -942,19 +942,11 @@ class MusicService :
             mediaMetadata to showLyrics
         }.collectLatest(scope) { (mediaMetadata, showLyrics) ->
             if (showLyrics && mediaMetadata != null && database
-                    .lyrics(mediaMetadata.id)
-                    .first() == null
+                    .lyricsRowsOnce(mediaMetadata.id)
+                    .isEmpty()
             ) {
-                val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
-                database.query {
-                    upsert(
-                        LyricsEntity(
-                            id = mediaMetadata.id,
-                            lyrics = lyricsWithProvider.lyrics,
-                            provider = lyricsWithProvider.provider,
-                        ),
-                    )
-                }
+                // LyricsHelper persists per-source rows itself; nothing to upsert here.
+                lyricsHelper.getLyrics(mediaMetadata)
             }
         }
 

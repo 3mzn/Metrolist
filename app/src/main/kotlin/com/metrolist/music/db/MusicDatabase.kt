@@ -120,7 +120,7 @@ class MusicDatabase(
         SortedSongAlbumMap::class,
         PlaylistSongMapPreview::class,
     ],
-    version = 40,
+    version = 41,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 2, to = 3),
@@ -205,6 +205,7 @@ abstract class InternalDatabase : RoomDatabase() {
                     MIGRATION_22_24,
                     MIGRATION_24_25,
                     MIGRATION_38_39,
+                    MIGRATION_40_41,
                 ).fallbackToDestructiveMigration()
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .setTransactionExecutor(
@@ -873,6 +874,31 @@ class Migration35To36 : AutoMigrationSpec {
         if (!hasIsCached) {
             db.execSQL("ALTER TABLE song ADD COLUMN isCached INTEGER NOT NULL DEFAULT 0")
         }
+    }
+}
+
+val MIGRATION_40_41 = object : Migration(40, 41) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Lyrics become per-source: composite PK (id, provider) plus a fetchedAt column
+        // so each provider's answer (and its miss timestamp) is cached independently.
+        // Existing rows keep their provider and start with fetchedAt = 0 (treated as stale).
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `lyrics_new` (" +
+                "`id` TEXT NOT NULL, `lyrics` TEXT NOT NULL, " +
+                "`provider` TEXT NOT NULL DEFAULT 'Unknown', " +
+                "`translatedLyrics` TEXT NOT NULL DEFAULT '', " +
+                "`translationLanguage` TEXT NOT NULL DEFAULT '', " +
+                "`translationMode` TEXT NOT NULL DEFAULT '', " +
+                "`fetchedAt` INTEGER NOT NULL DEFAULT 0, " +
+                "PRIMARY KEY(`id`, `provider`))"
+        )
+        db.execSQL(
+            "INSERT OR IGNORE INTO `lyrics_new` " +
+                "(`id`, `lyrics`, `provider`, `translatedLyrics`, `translationLanguage`, `translationMode`, `fetchedAt`) " +
+                "SELECT `id`, `lyrics`, `provider`, `translatedLyrics`, `translationLanguage`, `translationMode`, 0 FROM `lyrics`"
+        )
+        db.execSQL("DROP TABLE `lyrics`")
+        db.execSQL("ALTER TABLE `lyrics_new` RENAME TO `lyrics`")
     }
 }
 

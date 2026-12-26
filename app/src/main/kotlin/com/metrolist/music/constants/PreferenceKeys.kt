@@ -88,6 +88,16 @@ val HomeRingEnabledKey = booleanPreferencesKey("homeRingEnabled")
 val HomeRingHotspotKey = floatPreferencesKey("homeRingHotspot")
 val HomeRingIntensityKey = stringPreferencesKey("homeRingIntensity")
 
+/** The lyric source the listener picked for one song (see LyricsSelection). */
+fun lyricsChoiceKey(songId: String) = stringPreferencesKey("lyricsChoice_$songId")
+
+val EnableNetEaseKey = booleanPreferencesKey("enableNetEase")
+val EnableQQMusicKey = booleanPreferencesKey("enableQQMusic")
+val EnableGeniusLyricsKey = booleanPreferencesKey("enableGeniusLyrics")
+val EnableUnisonKey = booleanPreferencesKey("enableUnison")
+val EnableBiniKey = booleanPreferencesKey("enableBini")
+val EnableEmbeddedLyricsKey = booleanPreferencesKey("enableEmbeddedLyrics")
+
 /** Wallpaper extras: snares flash short white strobes. */
 val HomeRingStrobeEnabledKey = booleanPreferencesKey("homeRingStrobeEnabled")
 val HomeRingStrobeIntensityKey = floatPreferencesKey("homeRingStrobeIntensity")

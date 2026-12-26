@@ -105,6 +105,60 @@ class LyricsBackgroundTimingTest {
     }
 
     @Test
+    fun `rich-sync credit lines are filtered out`() {
+        // KuGou KRC credits converted to rich sync: word tags hid them from the filter.
+        val withCredits = """
+            [00:00.00]<00:00.00>Lyrics <00:00.40>by: <00:00.80>Someone
+            [00:01.00]<00:01.00>Composed <00:01.40>by: <00:01.80>Someone Else
+            [00:02.00]<00:02.00>Real <00:02.40>first <00:02.80>line
+        """.trimIndent()
+
+        val filtered = LyricsUtils.filterLyricsCreditLines(withCredits)
+        assertEquals("[00:02.00]<00:02.00>Real <00:02.40>first <00:02.80>line", filtered.trim())
+    }
+
+    @Test
+    fun `offset tag shifts every line and word earlier`() {
+        // [offset:+500] means the lyrics come 500 ms sooner than their stamps say.
+        val offset = """
+            [offset:+500]
+            [00:10.00]<00:10.00>Main <00:10.50>line
+            [00:12.00]<00:12.00>Next <00:12.40>line
+        """.trimIndent()
+
+        val parsed = LyricsUtils.parseLyrics(offset)
+        val first = mainLines(parsed).first()
+        assertEquals(9_500L, first.time)
+        assertEquals(9.5, first.words!!.first().startTime, 0.001)
+        assertEquals(11_500L, mainLines(parsed)[1].time)
+    }
+
+    @Test
+    fun `negative offset shifts later and clamps at zero`() {
+        val offset = """
+            [offset:-2000]
+            [00:01.00]Early <00:01.00>word
+        """.trimIndent()
+
+        val first = LyricsUtils.parseLyrics(offset).first()
+        assertEquals(3_000L, first.time)
+    }
+
+    @Test
+    fun `shared-out word timings are demoted to plain lines`() {
+        // Every word the same length, back to back: the line's time shared out evenly
+        // rather than sung, so the words must not be shown as timed.
+        val sharedOut = """
+            [00:10.00]<00:10.00>One <00:10.50>two <00:11.00>three <00:11.50>four
+            [00:12.00]<00:12.00>Five <00:12.50>six <00:13.00>seven <00:13.50>eight
+            [00:14.00]<00:14.00>Nine <00:14.50>ten <00:15.00>eleven <00:15.50>twelve
+        """.trimIndent()
+
+        val parsed = LyricsUtils.parseLyrics(sharedOut)
+        assertTrue(parsed.all { it.words.isNullOrEmpty() })
+    }
+
+    @Test
     fun `a line followed by a normal line is unaffected`() {
         val plain = """
             [00:10.00]<00:10.00>Main <00:10.50>line

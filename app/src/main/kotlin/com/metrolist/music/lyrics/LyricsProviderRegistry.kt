@@ -12,6 +12,12 @@ object LyricsProviderRegistry {
         "LrcLib" to LrcLibLyricsProvider,
         "KuGou" to KuGouLyricsProvider,
         "LyricsPlus" to LyricsPlusProvider,
+        "NetEase" to NetEaseLyricsProvider,
+        "QQ Music" to QQLyricsProvider,
+        "Bini" to BiniLyricsProvider,
+        "Unison" to UnisonLyricsProvider,
+        "Genius" to GeniusLyricsProvider,
+        "Embedded" to EmbeddedLyricsProvider,
         "YouTubeSubtitle" to YouTubeSubtitleLyricsProvider,
         "YouTube" to YouTubeLyricsProvider,
     )
@@ -27,7 +33,11 @@ object LyricsProviderRegistry {
         if (orderString.isBlank()) {
             return getDefaultProviderOrder()
         }
-        return orderString.split(",").map { it.trim() }.filter { it in providerNames }
+        val stored = orderString.split(",").map { it.trim() }.filter { it in providerNames }
+        // Providers added after the user saved their order join at the end (in default
+        // relative order) instead of staying hidden until the order is reset.
+        val missing = getDefaultProviderOrder().filter { it !in stored }
+        return stored + missing
     }
 
     fun serializeProviderOrder(providers: List<String>): String {
@@ -40,6 +50,12 @@ object LyricsProviderRegistry {
         "KuGou",
         "Paxsenix",
         "LyricsPlus",
+        "NetEase",
+        "QQ Music",
+        "Bini",
+        "Unison",
+        "Genius",
+        "Embedded",
         "YouTubeSubtitle",
         "YouTube",
     )

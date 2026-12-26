@@ -138,6 +138,7 @@ fun LyricsMenu(
                             id = mediaMetadataProvider().id,
                             lyrics = it,
                             provider = lyricsProvider()?.provider ?: "Manual",
+                            fetchedAt = System.currentTimeMillis(),
                         ),
                     )
                 }
@@ -277,12 +278,14 @@ fun LyricsMenu(
                         .clickable {
                             onDismiss()
                             viewModel.cancelSearch()
+                            viewModel.chooseProvider(searchMediaMetadata.id, result.providerName)
                             database.query {
                                 upsert(
                                     LyricsEntity(
                                         id = searchMediaMetadata.id,
                                         lyrics = result.lyrics,
                                         provider = result.providerName,
+                                        fetchedAt = System.currentTimeMillis(),
                                     ),
                                 )
                             }
