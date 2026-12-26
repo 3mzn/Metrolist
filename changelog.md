@@ -1,3 +1,10 @@
+---v15.2.0
+- Lyrics engine ported to upstream Metrolist's system: providers are now asked one-by-one in your order (stopping early once good timed lyrics are found) with a "prefer word-synced" setting, and one saved copy per song protects your own edits from ever being overwritten
+- New sources: LRCLIB word-by-word files, Limusic, lrc.red and SimpMusic (music videos); LyricsPlus retired, Lyprio present but inactive (no server configured)
+- Rich MLX lyrics format end-to-end: singer colors, duet parts and background vocals preserved; new word-animation styles (Apple, Braccato, Expressive, Simple) with presentation-time sync so highlighting lands on the beat
+- Full lyrics editor: fix timestamps and words in-app, shift lines by half a second, stamp at the current playback position, undo/redo, import/export, autosaved drafts
+- New settings throughout: animation style, always-show background vocals, highlight-by-timestamps, neutral text color, translations toggle, global lyrics offset, per-provider switches, and clear-fetched-lyrics
+
 ---v15.0.4
 - Withdraws the 15.0.3-TEST build: identical code to 15.0.3, the experimental kick-detector change is reverted
 
