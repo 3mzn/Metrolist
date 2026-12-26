@@ -11,8 +11,15 @@ import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
 /**
  * Chooses which cached per-source lyrics row to display.
  *
- * Order: the listener's picked source for the song, then quality (word-synced >
- * line-synced > plain), then the user's provider order, then most recently fetched.
+ * Order: the listener's picked source for the song, then the user's provider
+ * order, then quality (word-synced > line-synced > plain), then most recently
+ * fetched. The provider order outranks quality on purpose (2026-12-26 user
+ * decision): a correct line-synced result from the source the user ranked
+ * first must not be displaced mid-song by a word-synced result from a source
+ * they ranked lower - quality-first did exactly that (a wrong KuGou word-
+ * synced row silently replaced a correct BetterLyrics one). Quality still
+ * breaks ties between sources the order does not separate (e.g. both absent
+ * from the saved order).
  */
 object LyricsSelection {
 
@@ -36,11 +43,11 @@ object LyricsSelection {
         chosenProvider?.let { chosen ->
             successes.firstOrNull { it.provider == chosen }?.let { return it }
         }
-        return successes.maxWithOrNull(
+        return successes.minWithOrNull(
             compareBy<LyricsEntity>(
-                { LyricsUtils.getLyricsQuality(it.lyrics) },
-                { -orderIndex(it.provider, orderedProviderNames) },
-                { it.fetchedAt },
+                { orderIndex(it.provider, orderedProviderNames) },
+                { -LyricsUtils.getLyricsQuality(it.lyrics) },
+                { -it.fetchedAt },
             )
         )
     }

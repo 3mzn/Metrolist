@@ -135,8 +135,9 @@ constructor(
             Timber.tag("LyricsHelper").d("Enabled providers in order: ${toFetch.joinToString { it.name }}")
 
             // Ask sources in parallel (each still capped per-provider) and take the best
-            // answer: word-synced beats line-synced beats plain, ties broken by the
-            // user's provider order. Every answer (and every clean miss) is cached per
+            // answer by the shared selection rules: the user's provider order first,
+            // quality only as a tiebreak (LyricsSelection). Every answer (and every
+            // clean miss) is cached per
             // source, so later plays prefer the saved copies above. On the download
             // path the word-capable sources go first and the rest are only asked when
             // they produced nothing line-synced or better.
@@ -201,7 +202,7 @@ constructor(
             }
 
             // Pool fresh answers with the best saved copy and let the shared selection
-            // rules decide (chosen source first, then quality, then order).
+            // rules decide (chosen source first, then provider order, then quality).
             val pool = fresh.map { (_, name, text) ->
                 LyricsEntity(mediaMetadata.id, text, name, fetchedAt = now)
             } + listOfNotNull(savedBest)
