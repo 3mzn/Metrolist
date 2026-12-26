@@ -824,17 +824,37 @@ interface DatabaseDao {
     @Query("SELECT * FROM format WHERE id = :id")
     suspend fun formatOnce(id: String?): FormatEntity?
 
-    /** Every source's cached lyrics row for [id] (per-source cache, DB v41+). */
+    /** The one cached lyrics row for [id] (single-row cache, DB v42+), or null. */
     @Query("SELECT * FROM lyrics WHERE id = :id")
-    fun lyricsRows(id: String?): Flow<List<LyricsEntity>>
+    fun lyrics(id: String?): Flow<LyricsEntity?>
 
-    /** One-shot [lyricsRows] for collectors that only need the current rows. */
+    /** One-shot [lyrics] for collectors that only need the current row. */
     @Transaction
     @Query("SELECT * FROM lyrics WHERE id = :id")
-    suspend fun lyricsRowsOnce(id: String?): List<LyricsEntity>
+    suspend fun lyricsOnce(id: String?): LyricsEntity?
 
     @Query("DELETE FROM lyrics WHERE id = :songId")
     fun deleteLyricsById(songId: String)
+
+    @Query(
+        """DELETE FROM lyrics WHERE offsetMs = 0 AND isUserSelected = 0 AND isLegacyProtected = 0
+        AND userLyrics IS NULL AND userLyricsDraft IS NULL AND stashedUserLyrics IS NULL AND stashedUserLyricsDraft IS NULL""",
+    )
+    suspend fun deleteFetchedLyricsRows(): Int
+
+    // Rows with a per-song offset keep it as an offset-only row, which the next fetch fills again.
+    @Query(
+        """UPDATE lyrics SET lyrics = '', provider = 'Unknown', translatedLyrics = '', translationLanguage = '',
+        translationMode = '', translationSourceHash = '', translationConfigKey = '', translationNotNeeded = 0,
+        missLookupKey = NULL, missExpiresAt = NULL
+        WHERE offsetMs != 0 AND isUserSelected = 0 AND isLegacyProtected = 0
+        AND userLyrics IS NULL AND userLyricsDraft IS NULL AND stashedUserLyrics IS NULL AND stashedUserLyricsDraft IS NULL""",
+    )
+    suspend fun resetFetchedLyricsWithOffset(): Int
+
+    /** Drops lyrics fetched from providers so they are fetched again, keeping user lyrics, picks and offsets. */
+    @Transaction
+    suspend fun clearFetchedLyrics(): Int = deleteFetchedLyricsRows() + resetFetchedLyricsWithOffset()
 
     /**
      * Downloaded, non-episode songs with neither a successful lyrics row nor a
@@ -845,10 +865,9 @@ interface DatabaseDao {
     fun downloadedSongsMissingLyricsCount(): Flow<Int>
 
     /**
-     * Downloaded songs where every source has answered "no lyrics" (empty or
-     * not-found marker rows only, no successful row from any source). Distinct
-     * from [downloadedSongsMissingLyricsCount], which counts songs no source has
-     * been asked about yet.
+     * Downloaded songs whose single cached row is a "no lyrics" miss (empty or
+     * not-found marker). Distinct from [downloadedSongsMissingLyricsCount],
+     * which counts songs no source has been asked about yet.
      */
     @Query("SELECT COUNT(*) FROM song WHERE dateDownload IS NOT NULL AND (isEpisode = 0 OR isEpisode IS NULL) AND EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id AND (lyrics.lyrics = :notFound OR lyrics.lyrics = '')) AND NOT EXISTS (SELECT 1 FROM lyrics WHERE lyrics.id = song.id AND lyrics.lyrics <> :notFound AND lyrics.lyrics <> '')")
     fun downloadedSongsLyricsNotFoundCount(notFound: String): Flow<Int>

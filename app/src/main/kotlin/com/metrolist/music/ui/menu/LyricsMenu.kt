@@ -70,6 +70,7 @@ import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.ListDialog
+import com.metrolist.music.ui.component.lyrics.LyricsEditorScreen
 import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.NewAction
@@ -98,6 +99,7 @@ fun LyricsMenu(
     mediaMetadataProvider: () -> MediaMetadata,
     onDismiss: () -> Unit,
     onShowOffsetDialog: () -> Unit = {},
+    onOpenLyricsSettings: () -> Unit = {},
     viewModel: LyricsMenuViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -125,23 +127,50 @@ fun LyricsMenu(
     }
 
     if (showEditDialog) {
-        TextFieldDialog(
-            onDismiss = { showEditDialog = false },
-            icon = { Icon(painter = painterResource(R.drawable.edit), contentDescription = null) },
-            title = { Text(text = mediaMetadataProvider().title) },
-            initialTextFieldValue = TextFieldValue(lyricsProvider()?.lyrics.orEmpty()),
-            singleLine = false,
-            onDone = {
-                database.query {
-                    upsert(
-                        LyricsEntity(
-                            id = mediaMetadataProvider().id,
-                            lyrics = it,
-                            provider = lyricsProvider()?.provider ?: "Manual",
-                            fetchedAt = System.currentTimeMillis(),
-                        ),
-                    )
+        val editorSongId = mediaMetadataProvider().id
+        var storedRow by remember(editorSongId, showEditDialog) {
+            mutableStateOf<com.metrolist.music.db.entities.LyricsEntity?>(null)
+        }
+        LaunchedEffect(editorSongId, showEditDialog) {
+            storedRow =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    database.lyricsOnce(editorSongId)
                 }
+        }
+        LyricsEditorScreen(
+            songId = editorSongId,
+            songTitle = mediaMetadataProvider().title,
+            rawLyrics =
+                storedRow?.userLyrics?.takeIf { it.isNotBlank() }
+                    ?: storedRow?.lyrics?.takeIf { it.isNotBlank() && it != LyricsEntity.LYRICS_NOT_FOUND }
+                    ?: lyricsProvider()?.lyrics.orEmpty(),
+            loadDraft = {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    database.lyricsOnce(editorSongId)?.userLyricsDraft
+                }
+            },
+            saveCustomLyrics = { lyricsText, draft ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val current =
+                        database.lyricsOnce(editorSongId)
+                            ?: LyricsEntity(id = editorSongId, lyrics = "")
+                    database.upsert(current.copy(userLyrics = lyricsText, userLyricsDraft = draft))
+                    storedRow = database.lyricsOnce(editorSongId)
+                }
+            },
+            revertCustomLyrics = {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val current = database.lyricsOnce(editorSongId)
+                    if (current != null) {
+                        database.upsert(current.copy(userLyrics = null, userLyricsDraft = null))
+                    }
+                    storedRow = database.lyricsOnce(editorSongId)
+                }
+            },
+            onChanged = {},
+            onDismiss = {
+                showEditDialog = false
+                onDismiss()
             },
         )
     }
@@ -278,14 +307,15 @@ fun LyricsMenu(
                         .clickable {
                             onDismiss()
                             viewModel.cancelSearch()
-                            viewModel.chooseProvider(searchMediaMetadata.id, result.providerName)
                             database.query {
+                                // Picking a search result replaces the song's one row and
+                                // protects it from automatic replacement (upstream rule).
                                 upsert(
                                     LyricsEntity(
                                         id = searchMediaMetadata.id,
                                         lyrics = result.lyrics,
                                         provider = result.providerName,
-                                        fetchedAt = System.currentTimeMillis(),
+                                        isUserSelected = true,
                                     ),
                                 )
                             }
@@ -686,6 +716,22 @@ fun LyricsMenu(
                                 )
                             }
                         )
+                    )
+
+                    add(
+                        Material3MenuItemData(
+                            title = { Text(stringResource(R.string.open_lyrics_settings)) },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.settings),
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                onDismiss()
+                                onOpenLyricsSettings()
+                            },
+                        ),
                     )
                 }
             )

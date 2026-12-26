@@ -98,28 +98,28 @@ object LrcLib {
             trackName = cleanedTitle,
             artistName = cleanedArtist,
             albumName = album
-        ).filter { it.syncedLyrics != null || it.plainLyrics != null }
+        ).filter { it.hasUsableLyrics }
         
         if (results.isNotEmpty()) return results
         
         // Strategy 2: Search with cleaned title only (artist might be different)
         results = queryLyricsWithParams(
             trackName = cleanedTitle
-        ).filter { it.syncedLyrics != null || it.plainLyrics != null }
+        ).filter { it.hasUsableLyrics }
         
         if (results.isNotEmpty()) return results
         
         // Strategy 3: Use q parameter with combined search
         results = queryLyricsWithParams(
             query = "$cleanedArtist $cleanedTitle"
-        ).filter { it.syncedLyrics != null || it.plainLyrics != null }
+        ).filter { it.hasUsableLyrics }
         
         if (results.isNotEmpty()) return results
         
         // Strategy 4: Use q parameter with just title
         results = queryLyricsWithParams(
             query = cleanedTitle
-        ).filter { it.syncedLyrics != null || it.plainLyrics != null }
+        ).filter { it.hasUsableLyrics }
         
         if (results.isNotEmpty()) return results
         
@@ -128,15 +128,43 @@ object LrcLib {
             results = queryLyricsWithParams(
                 trackName = title.trim(),
                 artistName = artist.trim()
-            ).filter { it.syncedLyrics != null || it.plainLyrics != null }
+            ).filter { it.hasUsableLyrics }
         }
         
         return results
     }
 
+    /** A hit worth converting: word-synced file, line-synced LRC, or plain lyrics. */
+    private val Track.hasUsableLyrics: Boolean
+        get() = (hasWordSync && !lyricsfile.isNullOrBlank()) || syncedLyrics != null || plainLyrics != null
+
     /** Whether this hit is the wanted song (title, artist and length — see SongMatch). */
     private fun Track.fitsSong(title: String, artist: String, wantedDurationSec: Int): Boolean =
-        SongMatch.fits(title, listOf(artist), wantedDurationSec.coerceAtLeast(0), trackName, listOf(artistName), this.duration)
+        !instrumental &&
+            (hasWordSync || syncedLyrics != null || plainLyrics != null) &&
+            SongMatch.fits(title, listOf(artist), wantedDurationSec.coerceAtLeast(0), trackName, listOf(artistName), this.duration)
+
+    /**
+     * Hits that are confidently this song, best first: word-synced files,
+     * then line-synced, then plain; closest duration breaks remaining ties.
+     * The app-side provider converts the winner to MLX.
+     */
+    suspend fun searchCandidates(
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String? = null,
+    ): List<Track> {
+        val tracks = queryLyrics(artist, title, album)
+        return tracks
+            .filter { it.fitsSong(title, artist, duration) }
+            .sortedWith(
+                compareBy<Track>(
+                    { if (it.hasWordSync && !it.lyricsfile.isNullOrBlank()) 0 else if (it.syncedLyrics != null) 1 else 2 },
+                    { if (duration > 0) abs(it.duration - duration) else 0.0 },
+                ),
+            )
+    }
 
     suspend fun getLyrics(
         title: String,

@@ -92,7 +92,17 @@ import com.metrolist.music.constants.AiProviderKey
 import com.metrolist.music.constants.AiSystemPromptKey
 import com.metrolist.music.constants.DeeplApiKey
 import com.metrolist.music.constants.DeeplFormalityKey
+import com.metrolist.music.constants.GlobalLyricsOffsetMsKey
+import com.metrolist.music.constants.LyricsActiveByRealTimingKey
+import com.metrolist.music.constants.LyricsAlwaysShowBackgroundLinesKey
+import com.metrolist.music.constants.LyricsAnimationStyle
+import com.metrolist.music.constants.LyricsNeutralColorKey
+import com.metrolist.music.constants.LyricsShowTranslationsKey
+import com.metrolist.music.constants.LyricsAnimationStyleKey
 import com.metrolist.music.constants.LyricsClickKey
+import com.metrolist.music.constants.LyricsLineSpacingKey
+import com.metrolist.music.constants.LyricsScrollKey
+import com.metrolist.music.constants.LyricsTextSizeKey
 import com.metrolist.music.constants.LyricsRomanizeAsMainKey
 import com.metrolist.music.constants.LyricsRomanizeCyrillicByLineKey
 import com.metrolist.music.constants.LyricsRomanizeList
@@ -112,6 +122,7 @@ import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.lyrics.LyricsResyncHelper
 import com.metrolist.music.lyrics.LyricsTranslationHelper
+import com.metrolist.music.ui.component.lyrics.AndroidLyricsPresentationLeadProvider
 import com.metrolist.music.lyrics.LyricsUtils.findActiveLineIndices
 import com.metrolist.music.lyrics.lyricsTextLooksSynced
 import com.metrolist.music.ui.component.shimmer.ShimmerHost
@@ -173,6 +184,25 @@ fun ExperimentalLyrics(
     val romanizeCyrillicByLine by rememberPreference(LyricsRomanizeCyrillicByLineKey, false)
     val respectAgentPositioning by rememberPreference(RespectAgentPositioningKey, true)
     val showIntervalIndicator by rememberPreference(ShowIntervalIndicatorKey, true)
+    val alwaysShowBackgroundLines by rememberPreference(LyricsAlwaysShowBackgroundLinesKey, false)
+    val lyricsShowTranslations by rememberPreference(LyricsShowTranslationsKey, true)
+    val lyricsNeutralColor by rememberPreference(LyricsNeutralColorKey, false)
+    val lyricsActiveByRealTiming by rememberPreference(LyricsActiveByRealTimingKey, false)
+    val globalLyricsOffsetMs by rememberPreference(GlobalLyricsOffsetMsKey, 0)
+    val lyricsTextSizePref by rememberPreference(LyricsTextSizeKey, 36f)
+    val lyricsLineSpacingPref by rememberPreference(LyricsLineSpacingKey, 1.3f)
+    val lyricsScrollDefault by rememberPreference(LyricsScrollKey, true)
+    val lyricsAnimationStyleRaw by rememberPreference(LyricsAnimationStyleKey, "Apple")
+    val lyricsAnimationStyle = remember(lyricsAnimationStyleRaw) {
+        LyricsAnimationStyle.fromString(lyricsAnimationStyleRaw)
+    }
+    val mlxAgents by lyricsViewModel.mlxAgents.collectAsStateWithLifecycle()
+    val lyricsView = androidx.compose.ui.platform.LocalView.current
+    val leadProvider = remember(lyricsView) { AndroidLyricsPresentationLeadProvider(lyricsView) }
+    DisposableEffect(showLyrics, leadProvider) {
+        if (showLyrics) leadProvider.start() else leadProvider.stop()
+        onDispose { leadProvider.stop() }
+    }
     
     // AI Translation Preferences
     val openRouterApiKey by rememberPreference(OpenRouterApiKey, "")
@@ -330,7 +360,7 @@ fun ExperimentalLyrics(
     val selectedIndices = remember { mutableStateListOf<Int>() }
     var showMaxSelectionToast by remember { mutableStateOf(false) }
     val isLyricsProviderShown = lyricsEntity != null && lyricsEntity.provider != "Unknown" && lyricsEntity.provider != "Manual" && !isSelectionModeActive
-    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(true) }
+    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(lyricsScrollDefault) }
 
     BackHandler(enabled = isSelectionModeActive) {
         isSelectionModeActive = false
@@ -354,32 +384,38 @@ fun ExperimentalLyrics(
             return@LaunchedEffect
         }
         
-        var lastPlayerPos = playerConnection.player.currentPosition
-        var lastUpdateTime = System.currentTimeMillis()
-        
+        var anchorPlayerPos = playerConnection.player.currentPosition
+        var anchorFrameNs = 0L
+
         while (isActive) {
-            withFrameNanos { _ -> }
-            val now = System.currentTimeMillis()
+            // Anchor extrapolation to the frame's own timestamp (presentation
+            // time) instead of wall-clock reads, and add the display pipeline
+            // lead so highlights flip on the frame that presents them.
+            val frameNs = withFrameNanos { it }
             val sliderPosition = sliderPositionProvider()
             isSeeking = sliderPosition != null
-            
+
             val position = if (isSeeking) {
                 sliderPosition!!
             } else {
                 val playerPos = playerConnection.player.currentPosition
-                if (playerPos != lastPlayerPos) {
-                    lastPlayerPos = playerPos
-                    lastUpdateTime = now
+                if (playerPos != anchorPlayerPos || anchorFrameNs == 0L) {
+                    anchorPlayerPos = playerPos
+                    anchorFrameNs = frameNs
                 }
-                val elapsed = now - lastUpdateTime
-                lastPlayerPos + (if (playerConnection.player.isPlaying) elapsed else 0)
+                val elapsedMs = ((frameNs - anchorFrameNs) / 1_000_000L).coerceAtLeast(0L)
+                val speed = playerConnection.player.playbackParameters.speed
+                val extrapolated =
+                    anchorPlayerPos +
+                        (if (playerConnection.player.isPlaying) (elapsedMs * speed).toLong() else 0L)
+                extrapolated + leadProvider.leadMs(frameNs)
             }
             
             currentPositionState = position
             smoothPositionForSync = position
             
             val lyricsOffset = currentSong?.song?.lyricsOffset ?: 0
-            val effectivePosition = position + lyricsOffset
+            val effectivePosition = position + lyricsOffset + globalLyricsOffsetMs
             
             val initialActiveIndices = findActiveLineIndices(lines, effectivePosition)
             val scrollActiveIndicesRaw = findActiveLineIndices(lines, effectivePosition + (if (hasWordTimings) 0L else 250L))
@@ -453,7 +489,14 @@ fun ExperimentalLyrics(
             }
             
             previousScrollActiveIndices = scrollActiveIndices
-            activeLineIndices = newActiveIndices
+            // Real-timing mode highlights by the clock; otherwise the scroll
+            // target line is the highlighted one (upstream lyricsActiveByRealTiming).
+            activeLineIndices =
+                if (lyricsActiveByRealTiming) {
+                    newActiveIndices
+                } else {
+                    deferredCurrentLineIndex.takeIf { it in lines.indices }?.let { setOf(it) } ?: newActiveIndices
+                }
         }
     }
 
@@ -474,7 +517,7 @@ fun ExperimentalLyrics(
 
     var userManualOffset by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(lyrics, lines) {
-        isAutoScrollEnabled = true
+        isAutoScrollEnabled = lyricsScrollDefault
         userManualOffset = 0f
         scrollTargetIndex = -1
         deferredCurrentLineIndex = 0
@@ -636,7 +679,7 @@ fun ExperimentalLyrics(
                     target =
                         findActiveLineIndices(
                             lines,
-                            currentPositionState + (currentSong?.song?.lyricsOffset ?: 0),
+                            currentPositionState + (currentSong?.song?.lyricsOffset ?: 0) + globalLyricsOffsetMs,
                         ).maxOrNull() ?: -1
                 }
                 if (target != -1) {
@@ -769,9 +812,9 @@ fun ExperimentalLyrics(
                                 is LyricsListItem.Indicator -> {
                                     val visible =
                                         isAutoScrollEnabled &&
-                                            currentPositionState >= listItem.gapStartMs &&
-                                            currentPositionState <= listItem.gapEndMs - 650L
-                                    IntervalIndicator(listItem.gapStartMs, listItem.gapEndMs - 650L, currentPositionState, visible, expressiveAccent, 
+                                            currentEffectivePosition >= listItem.gapStartMs &&
+                                            currentEffectivePosition <= listItem.gapEndMs
+                                    IntervalIndicator(listItem.gapStartMs, listItem.gapEndMs, currentEffectivePosition, visible, expressiveAccent,
                                         Modifier.fillMaxWidth().onSizeChanged { itemHeights[listIndex] = it.height }.padding(horizontal = 24.dp).wrapContentWidth(Alignment.CenterHorizontally))
                                 }
                                 is LyricsListItem.Line -> {
@@ -785,19 +828,27 @@ fun ExperimentalLyrics(
                                         currentEffectivePosition >= pairedMainLine.time && currentEffectivePosition <= item.time
                                     } else false
                                     
-                                    val bgVisible = item.isBackground && (activeLineIndices.contains(pairedMainLineIndex) || activeLineIndices.contains(index) || isInGapWithMain)
+                                    val bgVisible =
+                                        alwaysShowBackgroundLines ||
+                                            (item.isBackground && (activeLineIndices.contains(pairedMainLineIndex) || activeLineIndices.contains(index) || isInGapWithMain))
                                     
                                     LyricsLine(
                                         index = index, item = item, isSynced = isSynced,
                                         isActiveLine = isActiveLine,
                                         bgVisible = bgVisible, isSelected = selectedIndices.contains(index),
                                         isSelectionModeActive = isSelectionModeActive, currentPositionState = currentPositionState,
-                                        lyricsOffset = (currentSong?.song?.lyricsOffset ?: 0).toLong(),
-                                        playerConnection = playerConnection, lyricsTextSize = 36f, lyricsLineSpacing = 1.3f,
+                                        lyricsOffset = (currentSong?.song?.lyricsOffset ?: 0).toLong() + globalLyricsOffsetMs,
+                                        playerConnection = playerConnection, lyricsTextSize = lyricsTextSizePref, lyricsLineSpacing = lyricsLineSpacingPref,
                                         expressiveAccent = expressiveAccent, lyricsTextPosition = lyricsTextPosition,
                                         respectAgentPositioning = respectAgentPositioning, isAutoScrollEnabled = isAutoScrollEnabled,
                                         displayedCurrentLineIndex = deferredCurrentLineIndex, romanizeAsMain = romanizeAsMain,
                                         enabledLanguages = enabledLanguages, romanizeLyrics = currentSong?.romanizeLyrics == true,
+                                        animationStyle = lyricsAnimationStyle,
+                                        showTranslations = lyricsShowTranslations,
+                                        neutralColor = lyricsNeutralColor,
+                                        agentColor = item.agent?.let { mlxAgents[it]?.color }?.let { hex ->
+                                            runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
+                                        },
                                         onSizeChanged = { itemHeights[listIndex] = it },
                                         onClick = {
                                             if (isSelectionModeActive) {
@@ -808,7 +859,10 @@ fun ExperimentalLyrics(
                                                 else showMaxSelectionToast = true
                                             } else if (changeLyrics && !seekRestricted) {
                                                 if (item.time < playerConnection.player.duration + 30000L) {
-                                                    playerConnection.seekTo((item.time - (currentSong?.song?.lyricsOffset ?: 0)).coerceAtLeast(0))
+                                                    playerConnection.seekTo(
+                                                        (item.time - (currentSong?.song?.lyricsOffset ?: 0) - globalLyricsOffsetMs)
+                                                            .coerceAtLeast(0),
+                                                    )
                                                 } else {
                                                     scrollTargetIndex = index
                                                     deferredCurrentLineIndex = index

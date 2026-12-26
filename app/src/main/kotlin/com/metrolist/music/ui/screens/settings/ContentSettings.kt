@@ -66,7 +66,6 @@ import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.constants.EnableBiniKey
 import com.metrolist.music.constants.EnableEmbeddedLyricsKey
 import com.metrolist.music.constants.EnableGeniusLyricsKey
-import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.constants.EnableNetEaseKey
 import com.metrolist.music.constants.EnableQQMusicKey
 import com.metrolist.music.constants.EnableUnisonKey
@@ -100,7 +99,50 @@ import com.metrolist.music.lyrics.LyricsProviderRegistry
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
+import com.metrolist.music.constants.EnableLimusicKey
+import com.metrolist.music.constants.EnableLrcRedKey
+import com.metrolist.music.constants.LyricsSimpMusicEnabledKey
+import com.metrolist.music.constants.LyricsYouTubeCaptionsEnabledKey
+import com.metrolist.music.constants.LyricsYouTubeMusicEnabledKey
+import com.metrolist.music.constants.PreferWordSyncedLyricsKey
+import kotlinx.coroutines.launch
 import java.net.Proxy
+
+@Composable
+private fun LyricsProviderSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            thumbContent = {
+                Icon(
+                    painter = painterResource(
+                        id = if (checked) R.drawable.check else R.drawable.close,
+                    ),
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                )
+            },
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,13 +171,18 @@ fun ContentSettings(
     val (enableLrclib, onEnableLrclibChange) = rememberPreference(key = EnableLrcLibKey, defaultValue = true)
     val (enableBetterLyrics, onEnableBetterLyricsChange) = rememberPreference(key = EnableBetterLyricsKey, defaultValue = true)
     val (enablePaxsenix, onEnablePaxsenixChange) = rememberPreference(key = EnablePaxsenixKey, defaultValue = true)
-    val (enableLyricsPlus, onEnableLyricsPlusChange) = rememberPreference(key = EnableLyricsPlus, defaultValue = true)
     val (enableNetEase, onEnableNetEaseChange) = rememberPreference(key = EnableNetEaseKey, defaultValue = true)
     val (enableQQMusic, onEnableQQMusicChange) = rememberPreference(key = EnableQQMusicKey, defaultValue = true)
     val (enableBini, onEnableBiniChange) = rememberPreference(key = EnableBiniKey, defaultValue = true)
     val (enableUnison, onEnableUnisonChange) = rememberPreference(key = EnableUnisonKey, defaultValue = true)
     val (enableGenius, onEnableGeniusChange) = rememberPreference(key = EnableGeniusLyricsKey, defaultValue = true)
     val (enableEmbeddedLyrics, onEnableEmbeddedLyricsChange) = rememberPreference(key = EnableEmbeddedLyricsKey, defaultValue = false)
+    val (enableLimusic, onEnableLimusicChange) = rememberPreference(key = EnableLimusicKey, defaultValue = true)
+    val (enableLrcRed, onEnableLrcRedChange) = rememberPreference(key = EnableLrcRedKey, defaultValue = true)
+    val (enableYtCaptions, onEnableYtCaptionsChange) = rememberPreference(key = LyricsYouTubeCaptionsEnabledKey, defaultValue = true)
+    val (enableYtMusic, onEnableYtMusicChange) = rememberPreference(key = LyricsYouTubeMusicEnabledKey, defaultValue = true)
+    val (enableSimpMusic, onEnableSimpMusicChange) = rememberPreference(key = LyricsSimpMusicEnabledKey, defaultValue = true)
+    val (preferWordSynced, onPreferWordSyncedChange) = rememberPreference(key = PreferWordSyncedLyricsKey, defaultValue = true)
     val (lyricsProviderOrder, onLyricsProviderOrderChange) = rememberPreference(
         key = LyricsProviderOrderKey,
         defaultValue = LyricsProviderRegistry.serializeProviderOrder(LyricsProviderRegistry.getDefaultProviderOrder())
@@ -177,7 +224,6 @@ fun ContentSettings(
             "Paxsenix" to "Paxsenix",
             "LrcLib" to "LrcLib",
             "KuGou" to "KuGou",
-            "LyricsPlus" to "LyricsPlus",
             "NetEase" to "NetEase",
             "QQ Music" to "QQ Music",
             "Bini" to "Bini",
@@ -186,6 +232,10 @@ fun ContentSettings(
             "Embedded" to "Embedded (file tags)",
             "YouTubeSubtitle" to "YouTube Subtitles",
             "YouTube" to "YouTube",
+            "Lyprio" to "Lyprio",
+            "LrcRed" to "lrc.red",
+            "Limusic" to "Limusic",
+            "SimpMusic" to "SimpMusic",
         )
 
     var showProxyConfigurationDialog by rememberSaveable {
@@ -375,6 +425,33 @@ fun ContentSettings(
         mutableStateOf(false)
     }
 
+    var showClearFetchedLyricsConfirm by rememberSaveable { mutableStateOf(false) }
+    val clearFetchedScope = androidx.compose.runtime.rememberCoroutineScope()
+    if (showClearFetchedLyricsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearFetchedLyricsConfirm = false },
+            title = { Text(stringResource(R.string.clear_fetched_lyrics)) },
+            text = { Text(stringResource(R.string.clear_fetched_lyrics_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearFetchedLyricsConfirm = false
+                        clearFetchedScope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                database.clearFetchedLyrics()
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearFetchedLyricsConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     if (showProviderSelectionDialog) {
         AlertDialog(
             onDismissRequest = { showProviderSelectionDialog = false },
@@ -495,35 +572,6 @@ fun ContentSettings(
                                 Icon(
                                     painter = painterResource(
                                         id = if (enablePaxsenix) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.enable_lyricsplus))
-                            Text(
-                                text = stringResource(R.string.enable_lyricsplus_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = enableLyricsPlus,
-                            onCheckedChange = onEnableLyricsPlusChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (enableLyricsPlus) R.drawable.check else R.drawable.close
                                     ),
                                     contentDescription = null,
                                     modifier = Modifier.size(SwitchDefaults.IconSize)
@@ -693,6 +741,36 @@ fun ContentSettings(
                             }
                         )
                     }
+                    LyricsProviderSwitchRow(
+                        title = stringResource(R.string.enable_limusic),
+                        description = stringResource(R.string.enable_limusic_desc),
+                        checked = enableLimusic,
+                        onCheckedChange = onEnableLimusicChange,
+                    )
+                    LyricsProviderSwitchRow(
+                        title = stringResource(R.string.enable_lrcred),
+                        description = stringResource(R.string.enable_lrcred_desc),
+                        checked = enableLrcRed,
+                        onCheckedChange = onEnableLrcRedChange,
+                    )
+                    LyricsProviderSwitchRow(
+                        title = stringResource(R.string.enable_youtube_captions),
+                        description = stringResource(R.string.enable_youtube_captions_desc),
+                        checked = enableYtCaptions,
+                        onCheckedChange = onEnableYtCaptionsChange,
+                    )
+                    LyricsProviderSwitchRow(
+                        title = stringResource(R.string.enable_youtube_music),
+                        description = stringResource(R.string.enable_youtube_music_desc),
+                        checked = enableYtMusic,
+                        onCheckedChange = onEnableYtMusicChange,
+                    )
+                    LyricsProviderSwitchRow(
+                        title = stringResource(R.string.enable_simpmusic),
+                        description = stringResource(R.string.enable_simpmusic_desc),
+                        checked = enableSimpMusic,
+                        onCheckedChange = onEnableSimpMusicChange,
+                    )
                     Column(modifier = Modifier.padding(2.dp)) {
                         Text(
                             text = stringResource(R.string.youtube_music_lyrics_note),
@@ -788,12 +866,26 @@ fun ContentSettings(
             "KuGou".takeIf { enableKugou },
             "BetterLyrics".takeIf { enableBetterLyrics },
             "Paxsenix".takeIf { enablePaxsenix },
-            "LyricsPlus".takeIf { enableLyricsPlus },
+            "NetEase".takeIf { enableNetEase },
+            "QQ Music".takeIf { enableQQMusic },
+            "Bini".takeIf { enableBini },
+            "Unison".takeIf { enableUnison },
+            "Genius".takeIf { enableGenius },
+            "Embedded".takeIf { enableEmbeddedLyrics },
+            "Limusic".takeIf { enableLimusic },
+            "LrcRed".takeIf { enableLrcRed },
+            "YouTubeSubtitle".takeIf { enableYtCaptions },
+            "YouTube".takeIf { enableYtMusic },
+            "SimpMusic".takeIf { enableSimpMusic },
         ).filterNotNull().toSet()
         val lyricsIcon = painterResource(R.drawable.lyrics)
         val draggableItems = remember { mutableStateListOf<DraggableLyricsProviderItem>() }
 
-        LaunchedEffect(normalizedOrder, enableLrclib, enableKugou, enableBetterLyrics, enablePaxsenix, enableLyricsPlus) {
+        LaunchedEffect(
+            normalizedOrder, enableLrclib, enableKugou, enableBetterLyrics, enablePaxsenix,
+            enableNetEase, enableQQMusic, enableBini, enableUnison, enableGenius, enableEmbeddedLyrics,
+            enableLimusic, enableLrcRed, enableYtCaptions, enableYtMusic, enableSimpMusic,
+        ) {
             val orderedEnabledProviders = normalizedOrder.filter { it in enabledProviders }
             draggableItems.clear()
             draggableItems.addAll(
@@ -1101,6 +1193,33 @@ fun ContentSettings(
                     icon = painterResource(R.drawable.language_korean_latin),
                     title = { Text(stringResource(R.string.lyrics_romanization)) },
                     onClick = { navController.navigate("settings/content/romanization") }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.lyrics),
+                    title = { Text(stringResource(R.string.prefer_word_synced_lyrics)) },
+                    description = { Text(stringResource(R.string.prefer_word_synced_lyrics_description)) },
+                    trailingContent = {
+                        Switch(
+                            checked = preferWordSynced,
+                            onCheckedChange = onPreferWordSyncedChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (preferWordSynced) R.drawable.check else R.drawable.close,
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                                )
+                            },
+                        )
+                    },
+                    onClick = { onPreferWordSyncedChange(!preferWordSynced) },
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.delete),
+                    title = { Text(stringResource(R.string.clear_fetched_lyrics)) },
+                    description = { Text(stringResource(R.string.clear_fetched_lyrics_description)) },
+                    onClick = { showClearFetchedLyricsConfirm = true },
                 )
             )
         )

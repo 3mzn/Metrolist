@@ -176,7 +176,7 @@ import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.listentogether.RoomRole
-import com.metrolist.music.lyrics.LyricsSelection
+import com.metrolist.music.lyrics.LyricsPriority
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.component.BottomSheet
 import com.metrolist.music.ui.component.BottomSheetState
@@ -1603,6 +1603,7 @@ fun BottomSheetPlayer(
                                                         )
                                                     }
                                                 },
+                                                onOpenLyricsSettings = { navController.navigate("settings/appearance") },
                                             )
                                         }
                                     },
@@ -1729,6 +1730,7 @@ fun BottomSheetPlayer(
                                                             )
                                                         }
                                                     },
+                                                    onOpenLyricsSettings = { navController.navigate("settings/appearance") },
                                                 )
                                             }
                                         },
@@ -2481,8 +2483,8 @@ fun InlineLyricsView(
         if (!showLyrics || !appInForeground || !isActive) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             try {
-                val existing = database.lyricsRowsOnce(nextId)
-                if (existing.any { LyricsSelection.isSuccess(it) }) return@withContext
+                val existing = database.lyricsOnce(nextId)
+                if (existing != null && LyricsPriority.isSuccess(existing)) return@withContext
                 val entryPoint =
                     EntryPointAccessors.fromApplication(
                         context.applicationContext,

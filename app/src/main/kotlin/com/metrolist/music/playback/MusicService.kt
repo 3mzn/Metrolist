@@ -942,10 +942,9 @@ class MusicService :
             mediaMetadata to showLyrics
         }.collectLatest(scope) { (mediaMetadata, showLyrics) ->
             if (showLyrics && mediaMetadata != null && database
-                    .lyricsRowsOnce(mediaMetadata.id)
-                    .isEmpty()
+                    .lyricsOnce(mediaMetadata.id) == null
             ) {
-                // LyricsHelper persists per-source rows itself; nothing to upsert here.
+                // LyricsHelper persists the song's one lyrics row itself; nothing to upsert here.
                 lyricsHelper.getLyrics(mediaMetadata)
             }
         }

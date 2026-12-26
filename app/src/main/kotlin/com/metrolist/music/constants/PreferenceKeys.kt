@@ -88,9 +88,8 @@ val HomeRingEnabledKey = booleanPreferencesKey("homeRingEnabled")
 val HomeRingHotspotKey = floatPreferencesKey("homeRingHotspot")
 val HomeRingIntensityKey = stringPreferencesKey("homeRingIntensity")
 
-/** The lyric source the listener picked for one song (see LyricsSelection). */
-fun lyricsChoiceKey(songId: String) = stringPreferencesKey("lyricsChoice_$songId")
-
+val EnableLimusicKey = booleanPreferencesKey("enableLimusic")
+val EnableLrcRedKey = booleanPreferencesKey("enableLrcRed")
 val EnableNetEaseKey = booleanPreferencesKey("enableNetEase")
 val EnableQQMusicKey = booleanPreferencesKey("enableQQMusic")
 val EnableGeniusLyricsKey = booleanPreferencesKey("enableGeniusLyrics")
@@ -137,7 +136,6 @@ val EnableKugouKey = booleanPreferencesKey("enableKugou")
 val EnableLrcLibKey = booleanPreferencesKey("enableLrclib")
 val EnableBetterLyricsKey = booleanPreferencesKey("enableBetterLyrics")
 val EnablePaxsenixKey = booleanPreferencesKey("enablePaxsenix")
-val EnableLyricsPlus = booleanPreferencesKey("enableLyricsPlus")
 val HideExplicitKey = booleanPreferencesKey("hideExplicit")
 val HideVideoSongsKey = booleanPreferencesKey("hideVideoSongs")
 val HideYoutubeShortsKey = booleanPreferencesKey("hideYoutubeShorts")
@@ -339,6 +337,20 @@ val PlaylistEditLockKey = booleanPreferencesKey("playlistEditLock")
 val QuickPicksKey = stringPreferencesKey("discover")
 val PreferredLyricsProviderKey = stringPreferencesKey("lyricsProvider")
 val LyricsProviderOrderKey = stringPreferencesKey("lyricsProviderOrder")
+
+/** Upstream lyrics priority toggle (default ON): word-synced beats line-synced regardless of provider order. */
+val PreferWordSyncedLyricsKey = booleanPreferencesKey("preferWordSyncedLyrics")
+val LyricsAlwaysShowBackgroundLinesKey = booleanPreferencesKey("lyricsAlwaysShowBackgroundLines")
+
+// Providers upstream gates behind their own switches instead of the enabled-list
+// (all default ON, so a stored enabled list predating them never reads as disabled).
+val LyricsYouTubeCaptionsEnabledKey = booleanPreferencesKey("lyricsYoutubeCaptionsEnabled")
+val LyricsYouTubeMusicEnabledKey = booleanPreferencesKey("lyricsYoutubeMusicEnabled")
+val LyricsSimpMusicEnabledKey = booleanPreferencesKey("lyricsSimpMusicEnabled")
+val LyricsShowTranslationsKey = booleanPreferencesKey("lyricsShowTranslations")
+val LyricsActiveByRealTimingKey = booleanPreferencesKey("lyricsActiveByRealTiming")
+val LyricsNeutralColorKey = booleanPreferencesKey("lyricsNeutralColor")
+val GlobalLyricsOffsetMsKey = intPreferencesKey("globalLyricsOffsetMs")
 val SimpMusicMigrationDoneKey = booleanPreferencesKey("simpMusicMigrationDone")
 val QueueEditLockKey = booleanPreferencesKey("queueEditLock")
 val ShowWrappedCardKey = booleanPreferencesKey("show_wrapped_card")
@@ -549,13 +561,35 @@ val LyricsGlowEffectKey = booleanPreferencesKey("lyricsGlowEffect")
 val LyricsRomanizeList = stringPreferencesKey("lyricsRomanizeList")
 val LyricsAnimationStyleKey = stringPreferencesKey("lyricsAnimationStyle")
 
-enum class LyricsAnimationStyle {
-    NONE,
-    FADE,
-    GLOW,
-    SLIDE,
-    KARAOKE,
-    APPLE,
+/**
+ * Word-animation styles, upstream's set (14.2.x). Stored values from the
+ * previous set (FADE/GLOW/SLIDE/KARAOKE) keep working through [fromString]
+ * aliases, exactly like upstream.
+ */
+enum class LyricsAnimationStyle(
+    val id: String,
+    val label: String,
+) {
+    APPLE("Apple", "Apple"),
+    BRACCATO("Braccato", "Braccato"),
+    EXPRESSIVE("Expressive", "Expressive"),
+    SIMPLE("Simple", "Simple"),
+    NONE("None", "None"),
+    ;
+
+    companion object {
+        fun fromString(value: String?): LyricsAnimationStyle {
+            if (value == null) return APPLE
+            return when (value.uppercase()) {
+                "APPLE" -> APPLE
+                "BRACCATO" -> BRACCATO
+                "EXPRESSIVE", "GLOW", "SLIDE" -> EXPRESSIVE
+                "SIMPLE", "FADE", "KARAOKE" -> SIMPLE
+                "NONE" -> NONE
+                else -> APPLE
+            }
+        }
+    }
 }
 
 val LyricsTextSizeKey = floatPreferencesKey("lyricsTextSize")

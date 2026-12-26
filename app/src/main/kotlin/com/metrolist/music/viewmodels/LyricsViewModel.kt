@@ -12,7 +12,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
+import com.metrolist.music.lyrics.AgentInfo
 import com.metrolist.music.lyrics.LyricsEntry
+import com.metrolist.music.lyrics.LyricsPriority
+import com.metrolist.music.lyrics.LyricsTimingKind
 import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.lyrics.LyricsWordTiming
 import com.metrolist.music.ui.component.LyricsListItem
@@ -48,6 +51,10 @@ class LyricsViewModel @Inject constructor(
     private val _mergedLyricsList = MutableStateFlow<List<LyricsListItem>>(emptyList())
     val mergedLyricsList: StateFlow<List<LyricsListItem>> = _mergedLyricsList.asStateFlow()
 
+    /** MLX singer/agent table for the current lyrics (empty for non-MLX sources). */
+    private val _mlxAgents = MutableStateFlow<Map<String, AgentInfo>>(emptyMap())
+    val mlxAgents: StateFlow<Map<String, AgentInfo>> = _mlxAgents.asStateFlow()
+
     fun processLyrics(
         lyrics: String?,
         enabledLanguages: List<String>,
@@ -58,11 +65,15 @@ class LyricsViewModel @Inject constructor(
     ) {
         processJob?.cancel()
         processJob = viewModelScope.launch {
+            _mlxAgents.value =
+                lyrics
+                    ?.let { runCatching { LyricsUtils.parseMlxDocument(it) }.getOrNull() }
+                    ?.agents.orEmpty()
             val processedLines = withContext(Dispatchers.Default) {
                 if (lyrics == null || lyrics == LYRICS_NOT_FOUND) {
                     emptyList()
                 } else {
-                    val isLrc = timestampRegex.containsMatchIn(lyrics)
+                    val isLrc = timestampRegex.containsMatchIn(lyrics) || LyricsUtils.isMlxLyrics(lyrics)
                     val parsedLines = if (isLrc) LyricsUtils.parseLyrics(lyrics) else emptyList()
                     
                     if (parsedLines.isNotEmpty()) {
@@ -130,11 +141,12 @@ class LyricsViewModel @Inject constructor(
         val asked = kept?.removePrefix("?")?.toLongOrNull()
         if (asked != null && System.currentTimeMillis() - asked < RECHECK_SHIFT_MS) return lines
 
-        val rows = runCatching { database.lyricsRowsOnce(songId) }.getOrDefault(emptyList())
         val referenceProviders = listOf("YouTube Music", "LrcLib")
-        val referenceRow = rows
-            .sortedBy { referenceProviders.indexOf(it.provider).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
-            .firstOrNull { LyricsUtils.getLyricsQuality(it.lyrics) == 2 }
+        val storedRow = runCatching { database.lyricsOnce(songId) }.getOrNull()
+        val referenceRow =
+            storedRow?.takeIf {
+                it.provider in referenceProviders && LyricsPriority.timingKind(it.lyrics) == LyricsTimingKind.LINE_SYNCED
+            }
         if (referenceRow == null) {
             runCatching {
                 context.dataStore.edit { it[key] = "?${System.currentTimeMillis()}" }
@@ -164,7 +176,12 @@ class LyricsViewModel @Inject constructor(
                 result.add(LyricsListItem.Line(i, entry))
             }
             if (showIntervalIndicator && i < lines.size - 1) {
-                val nextStart = lines[i + 1].time
+                // The countdown runs to the next line's first sung word when it has
+                // word timings (upstream word-timing alignment), else its line time.
+                val nextEntry = lines[i + 1]
+                val nextStart =
+                    nextEntry.words.orEmpty().firstOrNull()?.let { (it.startTime * 1000).toLong() }
+                        ?: nextEntry.time
                 val currentEnd = if (!entry.words.isNullOrEmpty()) {
                     (entry.words.last().endTime * 1000).toLong()
                 } else if (entry.text.isBlank()) {

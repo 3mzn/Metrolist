@@ -16,9 +16,7 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.STATE_ENDED
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
-import com.metrolist.music.constants.LyricsProviderOrderKey
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
-import com.metrolist.music.constants.lyricsChoiceKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
 import com.metrolist.music.constants.SleepTimerDefaultKey
 import com.metrolist.music.constants.SleepTimerEnabledKey
@@ -26,6 +24,7 @@ import com.metrolist.music.constants.SleepTimerEndTimeKey
 import com.metrolist.music.constants.SleepTimerRepeatKey
 import com.metrolist.music.constants.SleepTimerStartTimeKey
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.currentMetadata
 import com.metrolist.music.extensions.getCurrentQueueIndex
@@ -33,8 +32,6 @@ import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.withUpdatedMetadata
-import com.metrolist.music.lyrics.LyricsProviderRegistry
-import com.metrolist.music.lyrics.LyricsSelection
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.queues.Queue
@@ -47,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -174,17 +172,13 @@ class PlayerConnection(
         }.stateIn(scope, SharingStarted.Lazily, null)
     val currentLyrics =
         mediaMetadata.flatMapLatest { mediaMetadata ->
-            val songId = mediaMetadata?.id
-            combine(database.lyricsRows(songId), context.dataStore.data) { rows, prefs ->
-                val orderedNames =
-                    LyricsProviderRegistry
-                        .getOrderedProviders(prefs[LyricsProviderOrderKey].orEmpty())
-                        .map { it.name }
-                LyricsSelection.pick(
-                    rows,
-                    songId?.let { prefs[lyricsChoiceKey(it)] },
-                    orderedNames,
-                )
+            database.lyrics(mediaMetadata?.id).map { row ->
+                // The listener's own lyrics are what displays when present.
+                row?.let { stored ->
+                    stored.userLyrics?.takeIf { it.isNotBlank() }
+                        ?.let { stored.copy(lyrics = it, provider = LyricsEntity.USER_PROVIDER) }
+                        ?: stored
+                }
             }
         }.stateIn(scope, SharingStarted.Lazily, null)
     val currentFormat =

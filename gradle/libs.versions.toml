@@ -18,6 +18,7 @@ hiltWork = "1.2.0"
 work = "2.10.0"
 ktor = "3.5.2"
 kotlinx-serialization = "1.10.0"
+kaml = "0.104.0"
 onetimepassword = "3.0.0"
 ksp = "2.3.10"
 jsoup = "1.22.2"
@@ -118,6 +119,7 @@ ktor-serialization-json = { module = "io.ktor:ktor-serialization-kotlinx-json", 
 # application/protobuf and the response models use @ProtoNumber field indices.
 ktor-serialization-protobuf = { module = "io.ktor:ktor-serialization-kotlinx-protobuf", version.ref = "ktor" }
 kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "kotlinx-serialization" }
+kaml = { module = "com.charleskorn.kaml:kaml", version.ref = "kaml" }
 # TOTP for Spotify login; see SPEC_SPOTIFY_CANVAS.md 4.2.1
 kotlin-onetimepassword = { module = "dev.turingcomplete:kotlin-onetimepassword", version.ref = "onetimepassword" }
 

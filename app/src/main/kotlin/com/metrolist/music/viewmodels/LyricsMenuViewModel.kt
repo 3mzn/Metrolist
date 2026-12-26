@@ -8,10 +8,8 @@ package com.metrolist.music.viewmodels
 import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
-import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.metrolist.music.constants.lyricsChoiceKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.Song
@@ -19,7 +17,6 @@ import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.lyrics.LyricsResult
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
-import com.metrolist.music.utils.dataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -95,22 +92,12 @@ constructor(
         job = null
     }
 
-    /** Remembers which source the listener picked for a song; it wins on future plays. */
-    fun chooseProvider(songId: String, providerName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                context.dataStore.edit { it[lyricsChoiceKey(songId)] = providerName }
-            }
-        }
-    }
-
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
     ) {
-        // Drop every source's cached row for the song, then let LyricsHelper fetch
-        // fresh (it persists per-source rows itself). Forgetting the old entity is
-        // covered by deleteLyricsById.
+        // Drop the song's one cached row, then let LyricsHelper fetch fresh
+        // (it persists the winning copy itself).
         viewModelScope.launch(Dispatchers.IO) {
             database.query { deleteLyricsById(mediaMetadata.id) }
             lyricsHelper.getLyrics(mediaMetadata)

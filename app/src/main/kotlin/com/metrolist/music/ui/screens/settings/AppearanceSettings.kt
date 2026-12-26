@@ -94,7 +94,12 @@ import com.metrolist.music.constants.LibraryFilter
 import com.metrolist.music.constants.ListenTogetherInTopBarKey
 import com.metrolist.music.constants.LyricsAnimationStyle
 import com.metrolist.music.constants.LyricsAnimationStyleKey
+import com.metrolist.music.constants.LyricsActiveByRealTimingKey
+import com.metrolist.music.constants.LyricsAlwaysShowBackgroundLinesKey
 import com.metrolist.music.constants.LyricsClickKey
+import com.metrolist.music.constants.LyricsNeutralColorKey
+import com.metrolist.music.constants.LyricsShowTranslationsKey
+import com.metrolist.music.constants.GlobalLyricsOffsetMsKey
 import com.metrolist.music.constants.LyricsGlowEffectKey
 import com.metrolist.music.constants.LyricsLineSpacingKey
 import com.metrolist.music.constants.LyricsScrollKey
@@ -315,6 +320,14 @@ fun AppearanceSettings(
             defaultValue = LyricsPosition.CENTER,
         )
     val (lyricsClick, onLyricsClickChange) = rememberPreference(LyricsClickKey, defaultValue = true)
+    val (lyricsAlwaysShowBackground, onLyricsAlwaysShowBackgroundChange) =
+        rememberPreference(LyricsAlwaysShowBackgroundLinesKey, defaultValue = false)
+    val (lyricsActiveByRealTiming, onLyricsActiveByRealTimingChange) =
+        rememberPreference(LyricsActiveByRealTimingKey, defaultValue = false)
+    val (lyricsNeutralColor, onLyricsNeutralColorChange) =
+        rememberPreference(LyricsNeutralColorKey, defaultValue = false)
+    val (lyricsShowTranslations, onLyricsShowTranslationsChange) =
+        rememberPreference(LyricsShowTranslationsKey, defaultValue = true)
     val (lyricsScroll, onLyricsScrollChange) =
         rememberPreference(
             LyricsScrollKey,
@@ -329,13 +342,16 @@ fun AppearanceSettings(
     val (experimentalLyrics, onExperimentalLyricsChange) = rememberPreference(ExperimentalLyricsKey, defaultValue = true)
 
     val (lyricsGlowEffect, onLyricsGlowEffectChange) = rememberPreference(LyricsGlowEffectKey, defaultValue = false)
+    val (globalLyricsOffsetMs, onGlobalLyricsOffsetChange) =
+        rememberPreference(GlobalLyricsOffsetMsKey, defaultValue = 0)
+    var showGlobalLyricsOffsetDialog by remember { mutableStateOf(false) }
     val (lyricsAnimationStyle, onLyricsAnimationStyleChange) =
         rememberEnumPreference(
             LyricsAnimationStyleKey,
-            defaultValue = LyricsAnimationStyle.FADE,
+            defaultValue = LyricsAnimationStyle.APPLE,
         )
-    val (lyricsTextSize, onLyricsTextSizeChange) = rememberPreference(LyricsTextSizeKey, defaultValue = 24f)
-    val (lyricsLineSpacing, onLyricsLineSpacingChange) = rememberPreference(LyricsLineSpacingKey, defaultValue = 1.2f)
+    val (lyricsTextSize, onLyricsTextSizeChange) = rememberPreference(LyricsTextSizeKey, defaultValue = 36f)
+    val (lyricsLineSpacing, onLyricsLineSpacingChange) = rememberPreference(LyricsLineSpacingKey, defaultValue = 1.3f)
 
     var showExperimentalLyricsBetaDialog by remember { mutableStateOf(false) }
     var showLyricsAnimationStyleDialog by remember { mutableStateOf(false) }
@@ -504,14 +520,61 @@ fun AppearanceSettings(
             valueText = {
                 when (it) {
                     LyricsAnimationStyle.NONE -> stringResource(R.string.lyrics_animation_none)
-                    LyricsAnimationStyle.FADE -> stringResource(R.string.lyrics_animation_fade)
-                    LyricsAnimationStyle.GLOW -> stringResource(R.string.lyrics_animation_glow)
-                    LyricsAnimationStyle.SLIDE -> stringResource(R.string.lyrics_animation_slide)
-                    LyricsAnimationStyle.KARAOKE -> stringResource(R.string.lyrics_animation_karaoke)
+                    LyricsAnimationStyle.SIMPLE -> stringResource(R.string.lyrics_animation_simple)
+                    LyricsAnimationStyle.EXPRESSIVE -> stringResource(R.string.lyrics_animation_expressive)
+                    LyricsAnimationStyle.BRACCATO -> stringResource(R.string.lyrics_animation_braccato)
                     LyricsAnimationStyle.APPLE -> stringResource(R.string.lyrics_animation_apple)
                 }
             },
         )
+    }
+
+    if (showGlobalLyricsOffsetDialog) {
+        DefaultDialog(
+            onDismiss = { showGlobalLyricsOffsetDialog = false },
+            buttons = {
+                TextButton(onClick = { onGlobalLyricsOffsetChange(0) }) {
+                    Text(stringResource(R.string.reset))
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = { showGlobalLyricsOffsetDialog = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        ) {
+            Column {
+                Text(
+                    text = stringResource(R.string.global_lyrics_offset),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.global_lyrics_offset_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onGlobalLyricsOffsetChange(globalLyricsOffsetMs - 50) }) {
+                        Text(stringResource(R.string.lyrics_editor_earlier))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "${globalLyricsOffsetMs}ms",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { onGlobalLyricsOffsetChange(globalLyricsOffsetMs + 50) }) {
+                        Text(stringResource(R.string.lyrics_editor_later))
+                    }
+                }
+                Slider(
+                    value = globalLyricsOffsetMs.coerceIn(-3000, 3000).toFloat(),
+                    onValueChange = { onGlobalLyricsOffsetChange(it.toInt()) },
+                    valueRange = -3000f..3000f,
+                    steps = 119,
+                )
+            }
+        }
     }
 
     if (showLyricsTextSizeDialog) {
@@ -525,7 +588,7 @@ fun AppearanceSettings(
             buttons = {
                 TextButton(
                     onClick = {
-                        tempTextSize = 24f
+                        tempTextSize = 36f
                     },
                 ) {
                     Text(stringResource(R.string.reset))
@@ -2252,23 +2315,31 @@ fun AppearanceSettings(
                                 onClick = { onLyricsGlowEffectChange(!lyricsGlowEffect) },
                             ),
                         )
-                        add(
-                            Material3SettingsItem(
-                                icon = painterResource(R.drawable.lyrics),
-                                title = { Text(stringResource(R.string.lyrics_animation_style_title)) },
+                    }
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.lyrics),
+                            title = { Text(stringResource(R.string.lyrics_animation_style_title)) },
                                 description = {
                                     Text(
                                         when (lyricsAnimationStyle) {
                                             LyricsAnimationStyle.NONE -> stringResource(R.string.lyrics_animation_none)
-                                            LyricsAnimationStyle.FADE -> stringResource(R.string.lyrics_animation_fade)
-                                            LyricsAnimationStyle.GLOW -> stringResource(R.string.lyrics_animation_glow)
-                                            LyricsAnimationStyle.SLIDE -> stringResource(R.string.lyrics_animation_slide)
-                                            LyricsAnimationStyle.KARAOKE -> stringResource(R.string.lyrics_animation_karaoke)
+                                            LyricsAnimationStyle.SIMPLE -> stringResource(R.string.lyrics_animation_simple)
+                                            LyricsAnimationStyle.EXPRESSIVE -> stringResource(R.string.lyrics_animation_expressive)
+                                            LyricsAnimationStyle.BRACCATO -> stringResource(R.string.lyrics_animation_braccato)
                                             LyricsAnimationStyle.APPLE -> stringResource(R.string.lyrics_animation_apple)
                                         },
                                     )
                                 },
                                 onClick = { showLyricsAnimationStyleDialog = true },
+                            ),
+                        )
+                        add(
+                            Material3SettingsItem(
+                                icon = painterResource(R.drawable.lyrics),
+                                title = { Text(stringResource(R.string.global_lyrics_offset)) },
+                                description = { Text("${globalLyricsOffsetMs}ms") },
+                                onClick = { showGlobalLyricsOffsetDialog = true },
                             ),
                         )
                         add(
@@ -2287,7 +2358,6 @@ fun AppearanceSettings(
                                 onClick = { showLyricsLineSpacingDialog = true },
                             ),
                         )
-                    }
 
                     add(
                         Material3SettingsItem(
@@ -2397,6 +2467,89 @@ fun AppearanceSettings(
                                 )
                             },
                             onClick = { onHideStatusBarOnFullscreenChange(!hideStatusBarOnFullscreen) },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.lyrics),
+                            title = { Text(stringResource(R.string.lyrics_always_show_background_lines)) },
+                            description = { Text(stringResource(R.string.lyrics_always_show_background_lines_description)) },
+                            trailingContent = {
+                                Switch(
+                                    checked = lyricsAlwaysShowBackground,
+                                    onCheckedChange = onLyricsAlwaysShowBackgroundChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter = painterResource(id = if (lyricsAlwaysShowBackground) R.drawable.check else R.drawable.close),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            },
+                            onClick = { onLyricsAlwaysShowBackgroundChange(!lyricsAlwaysShowBackground) },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.lyrics),
+                            title = { Text(stringResource(R.string.lyrics_active_by_real_timing)) },
+                            description = { Text(stringResource(R.string.lyrics_active_by_real_timing_description)) },
+                            trailingContent = {
+                                Switch(
+                                    checked = lyricsActiveByRealTiming,
+                                    onCheckedChange = onLyricsActiveByRealTimingChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter = painterResource(id = if (lyricsActiveByRealTiming) R.drawable.check else R.drawable.close),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            },
+                            onClick = { onLyricsActiveByRealTimingChange(!lyricsActiveByRealTiming) },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.lyrics),
+                            title = { Text(stringResource(R.string.lyrics_neutral_color)) },
+                            description = { Text(stringResource(R.string.lyrics_neutral_color_description)) },
+                            trailingContent = {
+                                Switch(
+                                    checked = lyricsNeutralColor,
+                                    onCheckedChange = onLyricsNeutralColorChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter = painterResource(id = if (lyricsNeutralColor) R.drawable.check else R.drawable.close),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            },
+                            onClick = { onLyricsNeutralColorChange(!lyricsNeutralColor) },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.lyrics),
+                            title = { Text(stringResource(R.string.lyrics_show_translations)) },
+                            trailingContent = {
+                                Switch(
+                                    checked = lyricsShowTranslations,
+                                    onCheckedChange = onLyricsShowTranslationsChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter = painterResource(id = if (lyricsShowTranslations) R.drawable.check else R.drawable.close),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            },
+                            onClick = { onLyricsShowTranslationsChange(!lyricsShowTranslations) },
                         ),
                     )
                 },

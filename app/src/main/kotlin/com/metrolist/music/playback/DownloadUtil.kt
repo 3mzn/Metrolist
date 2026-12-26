@@ -356,7 +356,7 @@ constructor(
      */
     private suspend fun tryWarmLyricsOnce(songId: String, isFinalAttempt: Boolean): Boolean {
         if (!isLyricsWarmingEnabled()) return true
-        if (runCatching { database.lyricsRowsOnce(songId) }.getOrNull()?.any {
+        if (runCatching { database.lyricsOnce(songId) }.getOrNull()?.let {
                 it.lyrics.isNotBlank() && it.lyrics != LyricsEntity.LYRICS_NOT_FOUND
             } == true) return true
         if (!runCatching { networkConnectivity.isCurrentlyConnected() }.getOrDefault(true)) return true
@@ -367,11 +367,10 @@ constructor(
             song.toMediaMetadata()
         }.getOrNull() ?: return true
 
-        // Download warming: prefer word-capable sources so the offline copy is the
-        // best-timed one available (Prism's download() rule).
-        val result = runCatching { lyricsHelper.getLyrics(metadata, preferWordSources = true) }.getOrNull() ?: return true
+        // The one sequential fetch (upstream order + timing preference) writes the
+        // song's single offline copy itself.
+        val result = runCatching { lyricsHelper.getLyrics(metadata) }.getOrNull() ?: return true
         if (result.lyrics == LyricsEntity.LYRICS_NOT_FOUND && !isFinalAttempt) return false
-        // LyricsHelper persists per-source rows itself; nothing to upsert here.
         return true
     }
 
@@ -397,7 +396,7 @@ constructor(
             .map { it.song.id }
             .distinct()
             .filter { id ->
-                runCatching { database.lyricsRowsOnce(id).isEmpty() }.getOrDefault(false)
+                runCatching { database.lyricsOnce(id) == null }.getOrDefault(false)
             }
         if (missingIds.isEmpty()) return
 

@@ -6,12 +6,12 @@
 package com.metrolist.music.lyrics
 
 import android.content.Context
-import android.util.LruCache
 import com.metrolist.music.constants.LyricsProviderOrderKey
-import com.metrolist.music.constants.lyricsChoiceKey
+import com.metrolist.music.constants.PreferWordSyncedLyricsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
+import com.metrolist.music.db.entities.LyricsEntity.Companion.USER_PROVIDER
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
@@ -19,41 +19,44 @@ import com.metrolist.music.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import javax.inject.Inject
 
-private const val MAX_LYRICS_FETCH_MS = 25000L
-private const val PER_PROVIDER_TIMEOUT_MS = 8000L
+private const val MAX_LYRICS_FETCH_MS = 25_000L
+private const val PER_PROVIDER_TIMEOUT_MS = 8_000L
 private const val PROVIDER_NONE = ""
 
-// A source that answered "no lyrics" is not asked again for a day. Network failures
-// (timeouts, thrown exceptions) are never recorded, so they retry next time.
-private const val MISS_TTL_MS = 86_400_000L
+// Upstream's negative-cache window: a song every source missed for the same
+// lookup (title/artist/duration/album/providers/preference) is not re-asked
+// for a week. Provider failures are never recorded as misses.
+private const val NEGATIVE_CACHE_TTL_MS = 7 * 24 * 60 * 60_000L
 
-// Sources that can return word-by-word timings (provider.name values). Asked first
-// on the download path; see getLyrics(preferWordSources).
-private val WORD_CAPABLE_PROVIDER_NAMES = setOf(
-    "BetterLyrics",
-    "Paxsenix",
-    "LyricsPlus",
-    "NetEase",
-    "QQ Music",
-    "Bini",
-    "Kugou",
-    "Unison",
-    "Embedded",
-)
-
+/**
+ * Fetches and caches the one lyrics row for a song, following upstream
+ * Metrolist's `LyricsRepository.getLyrics` shape:
+ *
+ * - The listener's own lyrics win outright; protected rows (picked by hand,
+ *   legacy-protected, carrying user lyrics) are never auto-replaced.
+ * - Providers are asked **sequentially in the user's order**, stopping early
+ *   once the preferred timing kind is held at a provider index no later
+ *   source can beat. Each improvement is persisted immediately, so the
+ *   player (which observes the row) shows the best answer so far.
+ * - Which answer wins is [LyricsPriority] (the `preferWordSyncedLyrics`
+ *   setting decides whether timing kind outranks provider order).
+ * - A fully clean sweep of misses is cached as a miss row keyed by the
+ *   lookup, expiring after [NEGATIVE_CACHE_TTL_MS]; failures cache nothing.
+ */
 class LyricsHelper
 @Inject
 constructor(
@@ -67,158 +70,276 @@ constructor(
                 resolveLyricsProviders(preferences)
             }.distinctUntilChanged()
 
-    private val cache = LruCache<String, List<LyricsResult>>(MAX_CACHE_SIZE)
     private var currentLyricsJob: Job? = null
 
-    /**
-     * [preferWordSources] is the download path (Prism's `download()`): word-capable
-     * sources are asked first, and the rest are only asked when no word-synced (or
-     * even line-synced) answer came back — the copy saved for offline should be the
-     * best-timed one available, even from a low-ranked source.
-     */
-    suspend fun getLyrics(
-        mediaMetadata: MediaMetadata,
-        preferWordSources: Boolean = false,
-    ): LyricsWithProvider {
+    suspend fun getLyrics(mediaMetadata: MediaMetadata): LyricsWithProvider {
         currentLyricsJob?.cancel()
-
-        val cached = cache.get(mediaMetadata.id)?.firstOrNull()
-        if (cached != null) {
-            return LyricsWithProvider(cached.lyrics, cached.providerName)
-        }
 
         val preferences = context.dataStore.data.first()
         val orderedProviders = resolveLyricsProviders(preferences)
-        val enabledProviders = orderedProviders.filter { it.isEnabled(context) }
-        val orderedNames = enabledProviders.map { it.name }
-        val chosen = preferences[lyricsChoiceKey(mediaMetadata.id)]
-
-        // Per-source cache: the listener's picked copy wins outright, then the best
-        // saved copy when nothing better can come (already word-synced, or offline).
-        val rows = runCatching { database.lyricsRowsOnce(mediaMetadata.id) }.getOrDefault(emptyList())
-        val rowsBySource = rows.associateBy { it.provider }
-
-        chosen?.let { chosenName ->
-            rowsBySource[chosenName]?.takeIf(LyricsSelection::isSuccess)?.let { row ->
-                return LyricsWithProvider(row.lyrics, row.provider)
+        // SimpMusic's timings follow the video, so automatic lookup only asks it
+        // for music videos (upstream rule); manual search still lists it.
+        val enabledProviders =
+            orderedProviders.filter {
+                it.isEnabled(context) && (it.name != "SimpMusic" || mediaMetadata.isVideoSong)
             }
+        val orderedNames = enabledProviders.map { it.name }
+        val preferWordSynced = preferences[PreferWordSyncedLyricsKey] ?: true
+        val preferredTiming =
+            if (preferWordSynced) LyricsTimingKind.WORD_SYNCED else LyricsTimingKind.LINE_SYNCED
+
+        val songId = mediaMetadata.id
+        val existing = runCatching { database.lyricsOnce(songId) }.getOrNull()
+
+        // The listener's own lyrics, and hand-picked/protected copies, always win.
+        existing?.userLyrics?.takeIf { it.isNotBlank() }?.let { userText ->
+            return LyricsWithProvider(userText, USER_PROVIDER)
         }
-        val savedBest = LyricsSelection.pick(rows, null, orderedNames)?.takeIf(LyricsSelection::isSuccess)
-        if (savedBest != null && LyricsUtils.getLyricsQuality(savedBest.lyrics) >= 3) {
-            return LyricsWithProvider(savedBest.lyrics, savedBest.provider)
+        if (existing != null && LyricsPriority.isProtected(existing)) {
+            return LyricsWithProvider(LyricsPriority.displayText(existing), existing.provider)
         }
 
-        val isNetworkAvailable = try {
-            networkConnectivity.isCurrentlyConnected()
-        } catch (e: Exception) {
-            true
-        }
-        if (!isNetworkAvailable) {
-            return savedBest?.let { LyricsWithProvider(it.lyrics, it.provider) }
-                ?: LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
-        }
-
+        val lookupKey = lyricsLookupKey(mediaMetadata, orderedNames, preferWordSynced)
         val now = System.currentTimeMillis()
-        val toFetch = enabledProviders.filter { provider ->
-            val row = rowsBySource[provider.name]
-            !(row != null && LyricsSelection.isMiss(row) && row.fetchedAt > 0 && now - row.fetchedAt < MISS_TTL_MS)
+        if (existing != null &&
+            LyricsPriority.isMiss(existing) &&
+            existing.missLookupKey == lookupKey &&
+            (existing.missExpiresAt ?: 0L) > now
+        ) {
+            return LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
         }
-        if (toFetch.isEmpty()) {
-            return savedBest?.let { LyricsWithProvider(it.lyrics, it.provider) }
+
+        val cachedResult = existing?.takeIf(LyricsPriority::isSuccess)
+        if (cachedResult != null &&
+            LyricsPriority.providerIndex(cachedResult.provider, orderedNames) == 0 &&
+            LyricsPriority.timingKind(cachedResult.lyrics) >= preferredTiming
+        ) {
+            return LyricsWithProvider(cachedResult.lyrics, cachedResult.provider)
+        }
+
+        // Offline (or nothing enabled): keep whatever is saved, cache no miss.
+        val isNetworkAvailable =
+            try {
+                networkConnectivity.isCurrentlyConnected()
+            } catch (e: Exception) {
+                true
+            }
+        if (!isNetworkAvailable || enabledProviders.isEmpty()) {
+            return cachedResult?.let { LyricsWithProvider(it.lyrics, it.provider) }
                 ?: LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
         }
 
-        val result = withTimeoutOrNull(MAX_LYRICS_FETCH_MS) {
-            val cleanedTitle = LyricsUtils.cleanTitleForSearch(mediaMetadata.title)
+        var best: LyricsEntity? = cachedResult
+        var bestTiming = cachedResult?.let { LyricsPriority.timingKind(it.lyrics) } ?: LyricsTimingKind.UNSYNCED
+        var bestIndex = cachedResult?.let { LyricsPriority.providerIndex(it.provider, orderedNames) } ?: Int.MAX_VALUE
+        var hadFailure = false
 
-            Timber.tag("LyricsHelper").d("Starting parallel fetch for: $cleanedTitle by ${mediaMetadata.artists.joinToString { it.name }}")
-            Timber.tag("LyricsHelper").d("Enabled providers in order: ${toFetch.joinToString { it.name }}")
+        val cleanedTitle = LyricsUtils.cleanTitleForSearch(mediaMetadata.title)
+        val artist = mediaMetadata.artists.joinToString { it.name }
+        Timber.tag("LyricsHelper").d("Sequential fetch for: $cleanedTitle by $artist")
+        Timber.tag("LyricsHelper").d("Enabled providers in order: ${enabledProviders.joinToString { it.name }}")
 
-            // Ask sources in parallel (each still capped per-provider) and take the best
-            // answer by the shared selection rules: the user's provider order first,
-            // quality only as a tiebreak (LyricsSelection). Every answer (and every
-            // clean miss) is cached per
-            // source, so later plays prefer the saved copies above. On the download
-            // path the word-capable sources go first and the rest are only asked when
-            // they produced nothing line-synced or better.
-            suspend fun fetchProviders(
-                indexed: List<Pair<Int, LyricsProvider>>,
-            ): List<Triple<Int, String, String>> = coroutineScope {
-                indexed.map { (index, provider) ->
-                    async {
-                        val providerResult = try {
-                            withTimeoutOrNull(PER_PROVIDER_TIMEOUT_MS) {
-                                provider.getLyrics(
-                                    context,
-                                    mediaMetadata.id,
-                                    cleanedTitle,
-                                    mediaMetadata.artists.joinToString { it.name },
-                                    mediaMetadata.duration,
-                                    mediaMetadata.album?.title,
-                                )
+        val completed =
+            withTimeoutOrNull(MAX_LYRICS_FETCH_MS) {
+                for ((index, provider) in enabledProviders.withIndex()) {
+                    if (best != null && bestTiming >= preferredTiming && index >= bestIndex) break
+
+                    val fetched =
+                        fetchOne(
+                            provider = provider,
+                            title = cleanedTitle,
+                            artist = artist,
+                            mediaMetadata = mediaMetadata,
+                        )
+                    when (fetched) {
+                        is ProviderFetch.Success -> {
+                            val candidate = LyricsEntity(songId, fetched.text, provider.name)
+                            val candidateTiming = candidateTiming(candidate)
+                            val synced = candidateTiming != LyricsTimingKind.UNSYNCED
+                            val bestSynced = bestTiming != LyricsTimingKind.UNSYNCED
+                            val better =
+                                best == null ||
+                                    if (preferWordSynced && candidateTiming != bestTiming) {
+                                        candidateTiming > bestTiming
+                                    } else {
+                                        (synced && !bestSynced) ||
+                                            (
+                                                synced == bestSynced &&
+                                                    (
+                                                        index < bestIndex ||
+                                                            (index == bestIndex && candidateTiming > bestTiming)
+                                                        )
+                                                )
+                                    }
+                            if (better) {
+                                best = candidate
+                                bestTiming = candidateTiming
+                                bestIndex = index
+                                persistBest(candidate, existing)
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Timber.tag("LyricsHelper").w("${provider.name} threw: ${e.message}")
-                            null
                         }
-                        val nowMs = System.currentTimeMillis()
-                        val lyrics = providerResult?.getOrNull()
-                        if (lyrics != null) {
-                            val filtered = LyricsUtils.filterLyricsCreditLines(lyrics)
-                            persistRow(rowsBySource[provider.name], mediaMetadata.id, filtered, provider.name, nowMs)
-                            Triple(index, provider.name, filtered)
-                        } else {
-                            // A clean "no lyrics" from the provider is a miss worth caching;
-                            // timeouts/exceptions (null result) are not recorded as one.
-                            if (providerResult != null) {
-                                persistRow(rowsBySource[provider.name], mediaMetadata.id, LYRICS_NOT_FOUND, provider.name, nowMs)
-                            }
-                            val errorMsg = providerResult?.exceptionOrNull()?.message ?: "timeout or exception"
-                            Timber.tag("LyricsHelper").w("${provider.name} failed: $errorMsg")
-                            null
-                        }
+
+                        ProviderFetch.CleanMiss -> Unit
+                        ProviderFetch.Failed -> hadFailure = true
                     }
-                }.awaitAll()
-            }.filterNotNull()
 
-            fun qualityOf(text: String) = LyricsUtils.getLyricsQuality(text)
+                    if (best != null && bestTiming >= preferredTiming && index >= bestIndex) break
+                }
+                true
+            }
 
-            val indexedToFetch = toFetch.mapIndexed { index, provider -> index to provider }
-            val fresh = if (!preferWordSources) {
-                fetchProviders(indexedToFetch)
-            } else {
-                val (wordProviders, otherProviders) = indexedToFetch.partition { it.second.name in WORD_CAPABLE_PROVIDER_NAMES }
-                val wordFresh = fetchProviders(wordProviders)
-                val savedQuality = savedBest?.let { qualityOf(it.lyrics) } ?: 0
-                if (wordFresh.any { qualityOf(it.third) >= 2 } || savedQuality >= 2) {
-                    // Line-synced or better already in hand: the remaining sources can
-                    // only match it, never beat it. Save the requests (Prism download()).
-                    wordFresh
+        val finalBest = best
+        if (finalBest == null) {
+            // Cache the miss only when the lookup actually completed: a timeout
+            // or a provider failure proves nothing about the song.
+            if (completed == true && !hadFailure) {
+                persistMiss(songId, existing, lookupKey)
+            }
+            Timber.tag("LyricsHelper").w("No lyrics found after checking all providers")
+            return LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
+        }
+
+        Timber.tag("LyricsHelper").i(
+            "Got lyrics from ${finalBest.provider} (timing ${LyricsPriority.timingKind(finalBest.lyrics)})",
+        )
+        return LyricsWithProvider(finalBest.lyrics, finalBest.provider)
+    }
+
+    private fun candidateTiming(candidate: LyricsEntity): LyricsTimingKind =
+        LyricsPriority.timingKind(candidate.lyrics)
+
+    private sealed interface ProviderFetch {
+        data class Success(val text: String) : ProviderFetch
+
+        data object CleanMiss : ProviderFetch
+
+        data object Failed : ProviderFetch
+    }
+
+    /** One provider attempt, capped. A clean "no lyrics" stays distinct from a failure. */
+    private suspend fun fetchOne(
+        provider: LyricsProvider,
+        title: String,
+        artist: String,
+        mediaMetadata: MediaMetadata,
+    ): ProviderFetch {
+        val result =
+            try {
+                withTimeoutOrNull(PER_PROVIDER_TIMEOUT_MS) {
+                    provider.getLyrics(
+                        context,
+                        mediaMetadata.id,
+                        title,
+                        artist,
+                        mediaMetadata.duration,
+                        mediaMetadata.album?.title,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag("LyricsHelper").w("${provider.name} threw: ${e.message}")
+                null
+            }
+        val text = result?.getOrNull()
+        return when {
+            text != null -> {
+                val filtered = LyricsUtils.filterLyricsCreditLines(text)
+                if (LyricsPriority.isUsableLyrics(filtered)) {
+                    ProviderFetch.Success(filtered)
                 } else {
-                    wordFresh + fetchProviders(otherProviders)
+                    Timber.tag("LyricsHelper").w("${provider.name} returned unusable lyrics")
+                    ProviderFetch.Failed
                 }
             }
 
-            // Pool fresh answers with the best saved copy and let the shared selection
-            // rules decide (chosen source first, then provider order, then quality).
-            val pool = fresh.map { (_, name, text) ->
-                LyricsEntity(mediaMetadata.id, text, name, fetchedAt = now)
-            } + listOfNotNull(savedBest)
-            val picked = LyricsSelection.pick(pool, chosen, orderedNames)
-            if (picked != null && LyricsSelection.isSuccess(picked)) {
-                Timber.tag("LyricsHelper").i("Got lyrics from ${picked.provider} (quality ${LyricsUtils.getLyricsQuality(picked.lyrics)})")
-                LyricsWithProvider(picked.lyrics, picked.provider)
-            } else {
-                Timber.tag("LyricsHelper").w("No lyrics found after checking all providers")
-                LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
-            }
+            result != null -> ProviderFetch.CleanMiss
+            else -> ProviderFetch.Failed
         }
-
-        return result ?: LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
     }
 
+    /**
+     * Saves the current best answer as THE row for the song. Translations saved
+     * with the previous text survive only while the text itself is unchanged;
+     * the per-song offset and any protected/user fields are always carried over.
+     */
+    private suspend fun persistBest(
+        best: LyricsEntity,
+        existing: LyricsEntity?,
+    ) {
+        runCatching {
+            val unchanged = existing != null && existing.lyrics == best.lyrics && existing.provider == best.provider
+            database.query {
+                upsert(
+                    LyricsEntity(
+                        id = best.id,
+                        lyrics = best.lyrics,
+                        provider = best.provider,
+                        translatedLyrics = if (unchanged) existing.translatedLyrics else "",
+                        translationLanguage = if (unchanged) existing.translationLanguage else "",
+                        translationMode = if (unchanged) existing.translationMode else "",
+                        translationSourceHash = if (unchanged) existing.translationSourceHash else "",
+                        translationConfigKey = if (unchanged) existing.translationConfigKey else "",
+                        translationNotNeeded = if (unchanged) existing.translationNotNeeded else false,
+                        offsetMs = existing?.offsetMs ?: 0,
+                        isUserSelected = existing?.isUserSelected ?: false,
+                        isLegacyProtected = existing?.isLegacyProtected ?: false,
+                        userLyrics = existing?.userLyrics,
+                        userLyricsDraft = existing?.userLyricsDraft,
+                        stashedUserLyrics = existing?.stashedUserLyrics,
+                        stashedUserLyricsDraft = existing?.stashedUserLyricsDraft,
+                    ),
+                )
+            }
+        }.onFailure { e ->
+            Timber.tag("LyricsHelper").w(e, "Failed to store lyrics from ${best.provider}")
+        }
+    }
+
+    private suspend fun persistMiss(
+        songId: String,
+        existing: LyricsEntity?,
+        lookupKey: String,
+    ) {
+        runCatching {
+            database.query {
+                upsert(
+                    LyricsEntity(
+                        id = songId,
+                        lyrics = LYRICS_NOT_FOUND,
+                        provider = LYRICS_NOT_FOUND,
+                        offsetMs = existing?.offsetMs ?: 0,
+                        missLookupKey = lookupKey,
+                        missExpiresAt = System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS,
+                    ),
+                )
+            }
+        }.onFailure { e ->
+            Timber.tag("LyricsHelper").w(e, "Failed to store lyrics miss for $songId")
+        }
+    }
+
+    private fun lyricsLookupKey(
+        mediaMetadata: MediaMetadata,
+        orderedNames: List<String>,
+        preferWordSynced: Boolean,
+    ): String =
+        listOf(
+            mediaMetadata.id,
+            mediaMetadata.title,
+            mediaMetadata.artists.joinToString { it.name },
+            mediaMetadata.duration.toString(),
+            mediaMetadata.album?.title.orEmpty(),
+            orderedNames.joinToString(","),
+            mediaMetadata.isVideoSong.toString(),
+            preferWordSynced.toString(),
+        ).joinToString("|")
+
+    /**
+     * Every enabled provider's candidates for the search dialog, delivered as
+     * they arrive. Nothing is persisted here: picking a result is what saves
+     * it (as a hand-picked, protected row - see LyricsMenu).
+     */
     suspend fun getAllLyrics(
         mediaId: String,
         songTitle: String,
@@ -229,132 +350,49 @@ constructor(
     ) {
         currentLyricsJob?.cancel()
 
-        val cacheKey = "$songArtists-$songTitle".replace(" ", "")
-        cache.get(cacheKey)?.let { results ->
-            results.forEach { callback(it) }
-            return
-        }
-
-        val isNetworkAvailable = try {
-            networkConnectivity.isCurrentlyConnected()
-        } catch (e: Exception) {
-            true
-        }
-
+        val isNetworkAvailable =
+            try {
+                networkConnectivity.isCurrentlyConnected()
+            } catch (e: Exception) {
+                true
+            }
         if (!isNetworkAvailable) return
 
-        val allResult = mutableListOf<LyricsResult>()
-        currentLyricsJob = CoroutineScope(SupervisorJob()).launch {
-            val cleanedTitle = LyricsUtils.cleanTitleForSearch(songTitle)
-            val allProviders = context.dataStore.data
-                .map { preferences -> resolveLyricsProviders(preferences) }
-                .first()
-            val enabledProviders = allProviders.filter { it.isEnabled(context) }
-
-            // Rows already on the phone, so a re-fetched text that is unchanged keeps
-            // the translation saved with it (see persistRow).
-            val existingRows = runCatching { database.lyricsRowsOnce(mediaId) }
-                .getOrDefault(emptyList()).associateBy { it.provider }
-
-            val otherProviders = enabledProviders.filter { it.name != "LyricsPlus" }
-            val lyricsPlusProvider = enabledProviders.find { it.name == "LyricsPlus" }
-
-            val callbackMutex = Any()
-
-            // Provider callbacks are plain (non-suspend) lambdas, so persistence runs
-            // on its own IO scope instead of blocking delivery to the picker.
-            fun deliver(providerName: String, lyrics: String) {
-                val filteredLyrics = LyricsUtils.filterLyricsCreditLines(lyrics)
-                val result = LyricsResult(providerName, filteredLyrics)
-                synchronized(callbackMutex) {
-                    allResult += result
-                }
-                CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
-                    persistRow(existingRows[providerName], mediaId, filteredLyrics, providerName, System.currentTimeMillis())
-                }
-                callback(result)
-            }
-
-            val otherJobs = otherProviders.map { provider ->
-                launch {
-                    try {
-                        provider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album) { lyrics ->
-                            deliver(provider.name, lyrics)
+        currentLyricsJob =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val cleanedTitle = LyricsUtils.cleanTitleForSearch(songTitle)
+                val enabledProviders =
+                    context.dataStore.data.first()
+                        .let { preferences ->
+                            resolveLyricsProviders(preferences).filter { it.isEnabled(context) }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        reportException(e)
-                    }
+
+                coroutineScope {
+                    enabledProviders
+                        .map { provider ->
+                            async {
+                                try {
+                                    provider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album) { text ->
+                                        val filtered = LyricsUtils.filterLyricsCreditLines(text)
+                                        if (filtered.isNotBlank()) {
+                                            callback(LyricsResult(provider.name, filtered))
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    reportException(e)
+                                }
+                            }
+                        }.awaitAll()
                 }
             }
-            otherJobs.forEach { it.join() }
-
-            val otherLyricsCount = allResult.count { it.providerName != "LyricsPlus" }
-            if (lyricsPlusProvider != null && otherLyricsCount <= 2) {
-                launch {
-                    try {
-                        lyricsPlusProvider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album) { lyrics ->
-                            deliver(lyricsPlusProvider.name, lyrics)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        reportException(e)
-                    }
-                }.join()
-            }
-
-            cache.put(cacheKey, allResult)
-        }
 
         currentLyricsJob?.join()
     }
 
-    /**
-     * Stores one source's answer. A failed write never breaks fetching. Translations
-     * saved with the previous text are kept only while the text itself is unchanged.
-     */
-    private suspend fun persistRow(
-        existing: LyricsEntity?,
-        songId: String,
-        lyrics: String,
-        providerName: String,
-        fetchedAt: Long,
-    ) {
-        runCatching {
-            val unchanged = existing != null && existing.lyrics == lyrics
-            database.query {
-                upsert(
-                    LyricsEntity(
-                        id = songId,
-                        lyrics = lyrics,
-                        provider = providerName,
-                        translatedLyrics = if (unchanged) existing.translatedLyrics else "",
-                        translationLanguage = if (unchanged) existing.translationLanguage else "",
-                        translationMode = if (unchanged) existing.translationMode else "",
-                        fetchedAt = fetchedAt,
-                    )
-                )
-            }
-        }.onFailure { e ->
-            Timber.tag("LyricsHelper").w(e, "Failed to store lyrics from $providerName")
-        }
-    }
-
-    private fun resolveLyricsProviders(preferences: androidx.datastore.preferences.core.Preferences): List<LyricsProvider> {
-        val providerOrder = preferences[LyricsProviderOrderKey].orEmpty()
-        if (providerOrder.isNotBlank()) {
-            return LyricsProviderRegistry.getOrderedProviders(providerOrder)
-        }
-
-        return LyricsProviderRegistry.getDefaultProviderOrder()
-            .mapNotNull { LyricsProviderRegistry.getProviderByName(it) }
-    }
-
-    companion object {
-        private const val MAX_CACHE_SIZE = 3
-    }
+    private fun resolveLyricsProviders(preferences: androidx.datastore.preferences.core.Preferences): List<LyricsProvider> =
+        LyricsProviderRegistry.getOrderedProviders(preferences[LyricsProviderOrderKey].orEmpty())
 }
 
 data class LyricsResult(

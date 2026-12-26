@@ -28,9 +28,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.abs
 
 /**
- * Apple Music TTML through the Bini catalogue (a second matcher over Apple's lyrics).
- * Note the LyricsPlus provider already falls back to the same catalogue internally;
- * this source exists so it can be ordered/toggled independently.
+ * Apple Music TTML through the Bini catalogue (a second matcher over Apple's lyrics),
+ * ordered/toggled independently like upstream's Unison source over the same catalogue.
  */
 object BiniLyricsProvider : LyricsProvider {
     override val name = "Bini"

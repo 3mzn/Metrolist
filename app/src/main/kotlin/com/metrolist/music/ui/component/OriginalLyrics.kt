@@ -300,31 +300,31 @@ fun OriginalLyrics(
                                 }
 
                                 "Ukrainian" in enabledLanguages && isUkrainian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Ukrainian")
                                 }
 
                                 "Russian" in enabledLanguages && isRussian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Russian")
                                 }
 
                                 "Serbian" in enabledLanguages && isSerbian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Serbian")
                                 }
 
                                 "Bulgarian" in enabledLanguages && isBulgarian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Bulgarian")
                                 }
 
                                 "Belarusian" in enabledLanguages && isBelarusian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Belarusian")
                                 }
 
                                 "Kyrgyz" in enabledLanguages && isKyrgyz(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Kyrgyz")
                                 }
 
                                 "Macedonian" in enabledLanguages && isMacedonian(text) -> {
-                                    value = romanizeCyrillic(entry.text)
+                                    value = romanizeCyrillic(entry.text, "Macedonian")
                                 }
                             }
 
@@ -348,13 +348,13 @@ fun OriginalLyrics(
                             "Korean" in enabledLanguages && isKorean(text) -> value = romanizeKorean(line)
                             "Chinese" in enabledLanguages && isChinese(text) -> value = romanizeChinese(line)
                             "Hindi" in enabledLanguages && isHindi(text) -> value = romanizeHindi(line)
-                            "Ukrainian" in enabledLanguages && isUkrainian(text) -> value = romanizeCyrillic(line)
-                            "Russian" in enabledLanguages && isRussian(text) -> value = romanizeCyrillic(line)
-                            "Serbian" in enabledLanguages && isSerbian(text) -> value = romanizeCyrillic(line)
-                            "Bulgarian" in enabledLanguages && isBulgarian(text) -> value = romanizeCyrillic(line)
-                            "Belarusian" in enabledLanguages && isBelarusian(text) -> value = romanizeCyrillic(line)
-                            "Kyrgyz" in enabledLanguages && isKyrgyz(text) -> value = romanizeCyrillic(line)
-                            "Macedonian" in enabledLanguages && isMacedonian(text) -> value = romanizeCyrillic(line)
+                            "Ukrainian" in enabledLanguages && isUkrainian(text) -> value = romanizeCyrillic(line, "Ukrainian")
+                            "Russian" in enabledLanguages && isRussian(text) -> value = romanizeCyrillic(line, "Russian")
+                            "Serbian" in enabledLanguages && isSerbian(text) -> value = romanizeCyrillic(line, "Serbian")
+                            "Bulgarian" in enabledLanguages && isBulgarian(text) -> value = romanizeCyrillic(line, "Bulgarian")
+                            "Belarusian" in enabledLanguages && isBelarusian(text) -> value = romanizeCyrillic(line, "Belarusian")
+                            "Kyrgyz" in enabledLanguages && isKyrgyz(text) -> value = romanizeCyrillic(line, "Kyrgyz")
+                            "Macedonian" in enabledLanguages && isMacedonian(text) -> value = romanizeCyrillic(line, "Macedonian")
                         }
 
                         newEntry.romanizedTextFlow.value = value
@@ -1164,83 +1164,7 @@ fun OriginalLyrics(
                                     textAlign = alignment,
                                     lineHeight = (lyricsTextSize * lyricsLineSpacing).sp,
                                 )
-                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.FADE) {
-                                val styledText =
-                                    buildAnnotatedString {
-                                        item.words?.forEachIndexed { wordIndex, word ->
-                                            val wordStartMs = (word.startTime * 1000).toLong()
-                                            val wordEndMs = (word.endTime * 1000).toLong()
-                                            val wordDuration = wordEndMs - wordStartMs
-
-                                            val isWordActive =
-                                                isActiveLine && effectivePlaybackPosition >= wordStartMs &&
-                                                    effectivePlaybackPosition <= wordEndMs
-                                            val hasWordPassed = isActiveLine && effectivePlaybackPosition > wordEndMs
-
-                                            val fadeProgress =
-                                                if (isWordActive && wordDuration > 0) {
-                                                    val timeElapsed = effectivePlaybackPosition - wordStartMs
-                                                    val linear = (timeElapsed.toFloat() / wordDuration.toFloat()).coerceIn(0f, 1f)
-                                                    // Smooth cubic easing
-                                                    linear * linear * (3f - 2f * linear)
-                                                } else if (hasWordPassed) {
-                                                    1f
-                                                } else {
-                                                    0f
-                                                }
-
-                                            val wordAlpha =
-                                                when {
-                                                    !isActiveLine -> 0.55f
-                                                    hasWordPassed -> 1f
-                                                    isWordActive -> 0.4f + (0.6f * fadeProgress)
-                                                    else -> 0.4f
-                                                }
-                                            val wordColor = expressiveAccent.copy(alpha = wordAlpha)
-                                            val wordWeight =
-                                                when {
-                                                    !isActiveLine -> FontWeight.Bold
-                                                    hasWordPassed -> FontWeight.Bold
-                                                    isWordActive -> FontWeight.ExtraBold
-                                                    else -> FontWeight.Medium
-                                                }
-                                            // Enhanced shadow for active words
-                                            val wordShadow =
-                                                when {
-                                                    isWordActive && fadeProgress > 0.2f -> {
-                                                        Shadow(
-                                                            color = expressiveAccent.copy(alpha = 0.35f * fadeProgress),
-                                                            offset = Offset.Zero,
-                                                            blurRadius = 10f * fadeProgress,
-                                                        )
-                                                    }
-
-                                                    hasWordPassed -> {
-                                                        Shadow(
-                                                            color = expressiveAccent.copy(alpha = 0.15f),
-                                                            offset = Offset.Zero,
-                                                            blurRadius = 6f,
-                                                        )
-                                                    }
-
-                                                    else -> {
-                                                        null
-                                                    }
-                                                }
-
-                                            withStyle(style = SpanStyle(color = wordColor, fontWeight = wordWeight, shadow = wordShadow)) {
-                                                append(word.text)
-                                            }
-                                            if (wordIndex < item.words.size - 1) append(" ")
-                                        }
-                                    }
-                                Text(
-                                    text = styledText,
-                                    fontSize = lyricsTextSize.sp,
-                                    textAlign = alignment,
-                                    lineHeight = (lyricsTextSize * lyricsLineSpacing).sp,
-                                )
-                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.GLOW) {
+                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.EXPRESSIVE) {
                                 val styledText =
                                     buildAnnotatedString {
                                         item.words?.forEachIndexed { wordIndex, word ->
@@ -1312,95 +1236,7 @@ fun OriginalLyrics(
                                     textAlign = alignment,
                                     lineHeight = (lyricsTextSize * lyricsLineSpacing).sp,
                                 )
-                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.SLIDE) {
-                                val styledText =
-                                    buildAnnotatedString {
-                                        item.words?.forEachIndexed { wordIndex, word ->
-                                            val wordStartMs = (word.startTime * 1000).toLong()
-                                            val wordEndMs = (word.endTime * 1000).toLong()
-                                            val wordDuration = wordEndMs - wordStartMs
-
-                                            val isWordActive =
-                                                isActiveLine && effectivePlaybackPosition >= wordStartMs &&
-                                                    effectivePlaybackPosition < wordEndMs
-                                            val hasWordPassed =
-                                                (isActiveLine && effectivePlaybackPosition >= wordEndMs) ||
-                                                    (!isActiveLine && item.time < currentLineTime)
-
-                                            if (isWordActive && wordDuration > 0) {
-                                                val timeElapsed = effectivePlaybackPosition - wordStartMs
-                                                val fillProgress = (timeElapsed.toFloat() / wordDuration.toFloat()).coerceIn(0f, 1f)
-                                                val breatheValue = (timeElapsed % 3000) / 3000f
-                                                val breatheEffect =
-                                                    (
-                                                        kotlin.math.sin(
-                                                            breatheValue * Math.PI.toFloat() * 2f,
-                                                        ) * 0.03f
-                                                    ).coerceIn(0f, 0.03f)
-                                                val glowIntensity = (0.3f + fillProgress * 0.7f + breatheEffect).coerceIn(0f, 1.1f)
-
-                                                val slideBrush =
-                                                    Brush.horizontalGradient(
-                                                        0.0f to expressiveAccent,
-                                                        (fillProgress * 0.95f).coerceIn(0f, 1f) to expressiveAccent,
-                                                        fillProgress to expressiveAccent.copy(alpha = 0.9f),
-                                                        (fillProgress + 0.02f).coerceIn(0f, 1f) to expressiveAccent.copy(alpha = 0.5f),
-                                                        (fillProgress + 0.08f).coerceIn(0f, 1f) to expressiveAccent.copy(alpha = 0.35f),
-                                                        1.0f to expressiveAccent.copy(alpha = 0.35f),
-                                                    )
-
-                                                withStyle(
-                                                    style =
-                                                        SpanStyle(
-                                                            brush = slideBrush,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            shadow =
-                                                                Shadow(
-                                                                    color = expressiveAccent.copy(alpha = 0.4f * glowIntensity),
-                                                                    offset = Offset(0f, 0f),
-                                                                    blurRadius =
-                                                                        14f + (4f * fillProgress),
-                                                                ),
-                                                        ),
-                                                ) {
-                                                    append(word.text)
-                                                }
-                                            } else if (hasWordPassed && isActiveLine) {
-                                                withStyle(
-                                                    style =
-                                                        SpanStyle(
-                                                            color = expressiveAccent,
-                                                            fontWeight = FontWeight.Bold,
-                                                            shadow =
-                                                                Shadow(
-                                                                    color = expressiveAccent.copy(alpha = 0.4f),
-                                                                    offset = Offset(0f, 0f),
-                                                                    blurRadius = 12f,
-                                                                ),
-                                                        ),
-                                                ) {
-                                                    append(word.text)
-                                                }
-                                            } else {
-                                                val wordColor = if (!isActiveLine) lineColor else expressiveAccent.copy(alpha = 0.35f)
-                                                withStyle(style = SpanStyle(color = wordColor, fontWeight = FontWeight.Medium)) {
-                                                    append(word.text)
-                                                }
-                                            }
-                                            if (wordIndex < item.words.size - 1) append(" ")
-                                        }
-                                    }
-                                Text(
-                                    text = styledText,
-                                    fontSize = lyricsTextSize.sp,
-                                    textAlign = alignment,
-                                    lineHeight =
-                                        (
-                                            lyricsTextSize *
-                                                lyricsLineSpacing
-                                        ).sp,
-                                )
-                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.KARAOKE) {
+                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.SIMPLE) {
                                 val styledText =
                                     buildAnnotatedString {
                                         item.words?.forEachIndexed { wordIndex, word ->
@@ -1490,7 +1326,7 @@ fun OriginalLyrics(
                                                 lyricsLineSpacing
                                         ).sp,
                                 )
-                            } else if (hasWordTimings && lyricsAnimationStyle == LyricsAnimationStyle.APPLE) {
+                            } else if (hasWordTimings && (lyricsAnimationStyle == LyricsAnimationStyle.APPLE || lyricsAnimationStyle == LyricsAnimationStyle.BRACCATO)) {
                                 val styledText =
                                     buildAnnotatedString {
                                         item.words?.forEachIndexed { wordIndex, word ->

@@ -275,7 +275,9 @@ object LyricsUtils {
 
         "ѓ" to "gj", "ѕ" to "dz", "и" to "i", "ј" to "j", "љ" to "lj",
         "њ" to "nj", "ќ" to "kj", "џ" to "dž", "ч" to "č", "ш" to "sh",
-        "ж" to "zh", "ц" to "c", "х" to "h"
+        "ж" to "zh", "ц" to "c", "х" to "h",
+
+        "Ѐ" to "E", "ѐ" to "e", "Ѝ" to "I", "ѝ" to "i"
     )
 
     private val RUSSIAN_CYRILLIC_LETTERS = setOf(
@@ -343,7 +345,9 @@ object LyricsUtils {
 
         "а", "б", "в", "г", "д", "ѓ", "е", "ж", "з", "ѕ", "и", "ј", "к", "л",
         "љ", "м", "н", "њ", "о", "п", "р", "с", "т", "ќ", "у", "ф", "х",
-        "ц", "ч", "џ", "ш"
+        "ц", "ч", "џ", "ш",
+
+        "Ѐ", "ѐ", "Ѝ", "ѝ"
     )
 
     private val UKRAINIAN_SPECIFIC_CYRILLIC_LETTERS = setOf(
@@ -416,6 +420,15 @@ object LyricsUtils {
         return sb.toString()
     }
 
+    /** The full MLX document for [lyrics] when it is one, else null. */
+    fun parseMlxDocument(lyrics: String): MlxDocument? {
+        if (lyrics.isBlank()) return null
+        return runCatching { MlxParser.parse(lyrics) }.getOrNull()
+    }
+
+    fun isMlxLyrics(lyrics: String): Boolean =
+        lyrics.isNotBlank() && runCatching { MlxParser.isMlxFormat(lyrics) }.getOrDefault(false)
+
     fun parseLyrics(lyrics: String): List<LyricsEntry> {
         if (lyrics.isBlank()) return emptyList()
 
@@ -444,6 +457,14 @@ object LyricsUtils {
         } else lyrics
 
         val decodedLyrics = decodeHtmlEntities(unescapedLyrics)
+
+        // MLX documents (text sections or JSON v2) parse rich: agents, song
+        // parts, background vocals and romanized/translated sections survive.
+        // Everything else keeps the legacy LRC/rich-sync parser below.
+        if (MlxParser.isMlxFormat(decodedLyrics)) {
+            val mlxLines = MlxParser.parse(decodedLyrics).lines
+            return mlxLines.filterNot { com.metrolist.lyricsmatch.LyricsCredits.isCredit(it.text) }
+        }
 
         // [offset:+500] shifts every stamp earlier by 500 ms. It used to be dropped
         // with the other metadata lines, leaving such files systematically off.

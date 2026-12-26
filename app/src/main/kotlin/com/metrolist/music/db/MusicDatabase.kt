@@ -120,7 +120,7 @@ class MusicDatabase(
         SortedSongAlbumMap::class,
         PlaylistSongMapPreview::class,
     ],
-    version = 41,
+    version = 42,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 2, to = 3),
@@ -206,6 +206,7 @@ abstract class InternalDatabase : RoomDatabase() {
                     MIGRATION_24_25,
                     MIGRATION_38_39,
                     MIGRATION_40_41,
+                    MIGRATION_41_42,
                 ).fallbackToDestructiveMigration()
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .setTransactionExecutor(
@@ -901,6 +902,58 @@ val MIGRATION_40_41 = object : Migration(40, 41) {
         db.execSQL("ALTER TABLE `lyrics_new` RENAME TO `lyrics`")
     }
 }
+
+val MIGRATION_41_42 =
+    object : Migration(41, 42) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // Lyrics collapse back to upstream's single row per song (DB v42). From the
+            // per-source table, the surviving copy per song is the successful row with
+            // the latest fetchedAt (any miss row only when nothing succeeded). Rows the
+            // listener edited by hand (provider = 'Manual') become protected user
+            // lyrics on whichever row survives - or their own row when they are all
+            // the song has.
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `lyrics_new` (" +
+                    "`id` TEXT NOT NULL, `lyrics` TEXT NOT NULL, " +
+                    "`provider` TEXT NOT NULL DEFAULT 'Unknown', " +
+                    "`translatedLyrics` TEXT NOT NULL DEFAULT '', " +
+                    "`translationLanguage` TEXT NOT NULL DEFAULT '', " +
+                    "`translationMode` TEXT NOT NULL DEFAULT '', " +
+                    "`translationSourceHash` TEXT NOT NULL DEFAULT '', " +
+                    "`translationConfigKey` TEXT NOT NULL DEFAULT '', " +
+                    "`translationNotNeeded` INTEGER NOT NULL DEFAULT 0, " +
+                    "`offsetMs` INTEGER NOT NULL DEFAULT 0, " +
+                    "`isUserSelected` INTEGER NOT NULL DEFAULT 0, " +
+                    "`isLegacyProtected` INTEGER NOT NULL DEFAULT 0, " +
+                    "`userLyrics` TEXT, `userLyricsDraft` TEXT, " +
+                    "`stashedUserLyrics` TEXT, `stashedUserLyricsDraft` TEXT, " +
+                    "`missLookupKey` TEXT, `missExpiresAt` INTEGER, " +
+                    "PRIMARY KEY(`id`))",
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO `lyrics_new` " +
+                    "(`id`, `lyrics`, `provider`, `translatedLyrics`, `translationLanguage`, `translationMode`) " +
+                    "SELECT `l`.`id`, `l`.`lyrics`, `l`.`provider`, `l`.`translatedLyrics`, `l`.`translationLanguage`, `l`.`translationMode` " +
+                    "FROM `lyrics` AS `l` " +
+                    "WHERE `l`.`provider` <> 'Manual' AND NOT EXISTS (" +
+                    "SELECT 1 FROM `lyrics` AS `b` WHERE `b`.`id` = `l`.`id` AND `b`.`provider` <> 'Manual' " +
+                    "AND (((`b`.`lyrics` <> 'LYRICS_NOT_FOUND' AND `b`.`lyrics` <> '') > (`l`.`lyrics` <> 'LYRICS_NOT_FOUND' AND `l`.`lyrics` <> '')) " +
+                    "OR (((`b`.`lyrics` <> 'LYRICS_NOT_FOUND' AND `b`.`lyrics` <> '') = (`l`.`lyrics` <> 'LYRICS_NOT_FOUND' AND `l`.`lyrics` <> '')) " +
+                    "AND `b`.`fetchedAt` > `l`.`fetchedAt`)))",
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO `lyrics_new` (`id`, `lyrics`, `provider`, `userLyrics`) " +
+                    "SELECT `id`, '', 'Unknown', `lyrics` FROM `lyrics` WHERE `provider` = 'Manual'",
+            )
+            db.execSQL(
+                "UPDATE `lyrics_new` SET `userLyrics` = " +
+                    "(SELECT `lyrics` FROM `lyrics` WHERE `lyrics`.`id` = `lyrics_new`.`id` AND `provider` = 'Manual') " +
+                    "WHERE EXISTS (SELECT 1 FROM `lyrics` WHERE `lyrics`.`id` = `lyrics_new`.`id` AND `provider` = 'Manual')",
+            )
+            db.execSQL("DROP TABLE `lyrics`")
+            db.execSQL("ALTER TABLE `lyrics_new` RENAME TO `lyrics`")
+        }
+    }
 
 val MIGRATION_38_39 = object : Migration(38, 39) {
     override fun migrate(db: SupportSQLiteDatabase) {
