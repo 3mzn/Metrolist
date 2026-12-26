@@ -1,3 +1,7 @@
+---v15.2.1
+- Fixed choppy word-by-word lyric highlighting: animations now track the live playback position every frame instead of updating 10 times a second, so Apple's word wipe runs smoothly
+- Player particles no longer animate behind open lyrics
+
 ---v15.2.0
 - Lyrics engine ported to upstream Metrolist's system: providers are now asked one-by-one in your order (stopping early once good timed lyrics are found) with a "prefer word-synced" setting, and one saved copy per song protects your own edits from ever being overwritten
 - New sources: LRCLIB word-by-word files, Limusic, lrc.red and SimpMusic (music videos); LyricsPlus retired, Lyprio present but inactive (no server configured)
