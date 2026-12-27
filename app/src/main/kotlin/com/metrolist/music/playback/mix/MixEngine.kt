@@ -284,6 +284,10 @@ class MixEngine(
     /** A blend is under way (the next song's tempo is the blend's until it settles): the Speed button waits for it. */
     val blending: Boolean get() = phase == Phase.BLENDING || phase == Phase.SETTLING || phase == Phase.SKIP_FADE
 
+    /** True while this engine writes the main player's volume: the service's own volume writes stay out. */
+    val ownsVolume: Boolean
+        get() = phase == Phase.BLENDING || phase == Phase.SKIP_FADE || (phase == Phase.SYNCING && handoverMs > 0L)
+
     /**
      * True only inside the hand-over's own seek: the main player's listeners tell this move to the next song, which came by
      * itself, from a skip of the listener's (both arrive as a seek; 1.9.0 check, P1).

@@ -472,8 +472,8 @@ class MusicService :
     private val audioFocusVolumeMultiplier = MutableStateFlow(1f)
 
     // True while the Mix engine owns player.volume writes during a blend.
-    @Volatile
-    var mixOwnsVolume = false
+    private val mixOwnsVolume: Boolean
+        get() = mixEngine?.ownsVolume == true
 
     fun toggleMute() {
         val newMutedState = !isMuted.value
@@ -1511,10 +1511,12 @@ class MusicService :
             val skipSilence = prefs[SkipSilenceKey] ?: false
             val instantSkip = prefs[SkipSilenceInstantKey] ?: false
             silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-            prefs[AudioTrackPlaybackParamsKey] ?: true
+            // With the Mix engine on, AudioTrack params make the tail repeat the ending at
+            // hand-over (verified on device); the engine's players never use them.
+            (prefs[AudioTrackPlaybackParamsKey] ?: true) && !(prefs[MixEngineDevKey] ?: false)
         } else {
             silenceProcessor.instantModeEnabled = cachedSkipSilence && cachedSkipSilenceInstant
-            cachedAudioTrackPlaybackParams
+            cachedAudioTrackPlaybackParams && !mixEngineDevEnabled
         }
 
         val player =
@@ -1690,7 +1692,8 @@ class MusicService :
                     normalizationProcessor = tailNormalization,
                     eqProcessor = tailEq,
                     silenceProcessor = null,
-                    useAudioTrackPlaybackParams = cachedAudioTrackPlaybackParams,
+                    // Tails never use AudioTrack params (see createExoPlayer).
+                    useAudioTrackPlaybackParams = false,
                     shiftProcessor = shift,
                     fxProcessor = fx,
                 ),
@@ -1710,6 +1713,10 @@ class MusicService :
             .also {
                 it.skipSilenceEnabled = false
                 it.setOffloadEnabled(false)
+                // As Prism does: the tail plays on the main player's audio session, so it gets
+                // the same device effects and routing.
+                it.audioSessionId = player.audioSessionId
+                android.util.Log.i("MixEngine", "tail on audio session ${player.audioSessionId}")
                 mixSoundWatch.made(shift)
                 it.addAnalyticsListener(
                     object : AnalyticsListener {
