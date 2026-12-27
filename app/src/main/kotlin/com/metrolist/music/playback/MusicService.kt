@@ -305,6 +305,17 @@ import java.util.Collections
 private const val INSTANT_SILENCE_SKIP_STEP_MS = 15_000L
 private const val INSTANT_SILENCE_SKIP_SETTLE_MS = 350L
 
+/** Marks a copy the listener lined up themselves (Play next, Add to queue, queue drags); DJ mode leaves these alone (Prism I111). */
+private const val DJ_QUEUED_EXTRA = "metrolist.djQueued"
+
+private fun MediaItem.withDjQueuedMark(): MediaItem {
+    val extras = Bundle(mediaMetadata.extras ?: Bundle()).apply { putBoolean(DJ_QUEUED_EXTRA, true) }
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+}
+
+private val MediaItem.djQueuedMark: Boolean
+    get() = mediaMetadata.extras?.getBoolean(DJ_QUEUED_EXTRA) == true
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -378,6 +389,9 @@ class MusicService :
     private var mixDjJob: Job? = null
     private var mixDjSoonJob: Job? = null
     private var mixDjLead: String? = null
+
+    /** Ids of copies the listener queued themselves; DJ reordering leaves those songs in place (see [djQueuedTest]). */
+    private val djUserQueuedIds = mutableSetOf<String>()
     private var mixDjMoving = false
     @Volatile
     private var mixDjFlow = DjFlow.STEADY
@@ -1726,6 +1740,29 @@ class MusicService :
         }
     }
 
+    /** Drops queued ids whose marked copies are no longer ahead (played, removed, or a new queue). */
+    private fun pruneDjUserQueued() {
+        val markedAhead = HashSet<String>()
+        for (i in (player.currentMediaItemIndex + 1).coerceAtLeast(0) until player.mediaItemCount) {
+            val item = player.getMediaItemAt(i)
+            if (item.djQueuedMark) markedAhead += item.mediaId
+        }
+        djUserQueuedIds.retainAll(markedAhead)
+    }
+
+    /**
+     * Which ahead indices are the listener's own queued songs (Prism I111): the id is registered and either this copy
+     * carries the mark, or no marked copy of it is ahead (the registered id outlived its copy's mark).
+     */
+    private fun djQueuedTest(): (Int) -> Boolean {
+        val ahead = (player.currentMediaItemIndex + 1).coerceAtLeast(0) until player.mediaItemCount
+        val markedAhead = ahead.map { player.getMediaItemAt(it) }.filter { it.djQueuedMark }.mapTo(HashSet()) { it.mediaId }
+        return { i ->
+            val item = player.getMediaItemAt(i)
+            item.mediaId in djUserQueuedIds && (item.djQueuedMark || item.mediaId !in markedAhead)
+        }
+    }
+
     private fun resequenceSoon() {
         mixDjSoonJob?.cancel()
         mixDjSoonJob = scope.launch {
@@ -1738,23 +1775,33 @@ class MusicService :
         if (!mixDj.onNow || player.shuffleModeEnabled) return
         val cur = player.currentMediaItemIndex
         if (cur == C.INDEX_UNSET || cur + 1 >= player.mediaItemCount) return
+        pruneDjUserQueued()
+        val isQueued = djQueuedTest()
         var base = cur + 2
+        // Songs the listener queued themselves stay: the block right after the next song,
+        // and any of theirs deeper in the window (pinned to their place below).
+        while (base < player.mediaItemCount && isQueued(base)) base++
         if (base < player.mediaItemCount && player.getMediaItemAt(base).mediaId == mixDjLead) base++
         val end = minOf(player.mediaItemCount, base + djWindow)
         if (end - base < 2) return
         val anchor = djTrackOf(player.getMediaItemAt(base - 1)) ?: return
         val items = (base until end).map { player.getMediaItemAt(it) }
-        val tracks = items.mapIndexed { i, item -> if (mixTempo.keyed(item.mediaId)) djTrackOf(item, id = i.toString()) else null }
+        val pinned = items.indices.filter { isQueued(base + it) }.toSet()
+        val tracks = items.mapIndexed { i, item ->
+            if (i in pinned || !mixTempo.keyed(item.mediaId)) null else djTrackOf(item, id = i.toString())
+        }
         val known = tracks.filterNotNull()
         if (known.size < 2) return
         val set = DjSequencer.order(anchor, known, mixDjFlow)
+        val unscannedFree = items.indices.filter { tracks[it] == null && it !in pinned }
         Timber.tag("MixDj").d(
             "set after ${anchor.id}: " + (listOf(anchor) + set).joinToString(" → ") { t ->
                 (t.key?.takeIf { it.sure }?.camelot ?: "?") + "/" + (t.bpm?.toInt() ?: "?")
-            } + " (+${items.size - known.size} not scanned)",
+            } + " (+${unscannedFree.size} not scanned, ${pinned.size} queued-by-you kept)",
         )
-        val ordered = set.map { it.id.toInt() }
-        val desired = ordered + items.indices.filter { tracks[it] == null }
+        val freeOrdered = set.map { it.id.toInt() } + unscannedFree
+        var freePos = 0
+        val desired = items.indices.map { i -> if (i in pinned) i else freeOrdered[freePos++] }
         if (desired == items.indices.toList()) return
         mixDjMoving = true
         try {
@@ -1768,16 +1815,30 @@ class MusicService :
         if (!mixDj.onNow || player.shuffleModeEnabled) return
         val cur = player.currentMediaItemIndex
         if (cur == C.INDEX_UNSET) return
-        val base = cur + 1
+        pruneDjUserQueued()
+        val isQueued = djQueuedTest()
+        var base = cur + 1
+        while (base < player.mediaItemCount && isQueued(base)) base++
         val end = minOf(player.mediaItemCount, base + 1 + djWindow)
         if (end - base < 2) return
         val items = (base until end).map { player.getMediaItemAt(it) }
-        val window = items.mapIndexed { i, item -> if (mixTempo.keyed(item.mediaId)) djTrackOf(item, id = i.toString()) else null }
+        val pinned = items.indices.filter { isQueued(base + it) }.toSet()
+        val freeIdx = items.indices.filter { it !in pinned }
+        if (freeIdx.size < 2) return
+        val window = freeIdx.map { i ->
+            val item = items[i]
+            if (mixTempo.keyed(item.mediaId)) djTrackOf(item, id = i.toString()) else null
+        }
         val start = djTrackOf(player.getMediaItemAt(base - 1))
-        val desired = DjSequencer.newSet(start, window, mixDjFlow, java.util.Random()) ?: return
+        val freeDesired = DjSequencer.newSet(start, window, mixDjFlow, java.util.Random()) ?: return
+        val freeOrderedIdx = freeDesired.map { freeIdx[it] }
+        var freePos = 0
+        val desired = items.indices.map { i -> if (i in pinned) i else freeOrderedIdx[freePos++] }
         if (desired == items.indices.toList()) return
-        Timber.tag("MixDj").d("new set: ${items[desired.first()].mediaId} next (was ${items.first().mediaId})")
-        mixDjLead = items[desired.first()].mediaId
+        Timber.tag("MixDj").d(
+            "new set: ${items[freeOrderedIdx.first()].mediaId} next (was ${items[freeIdx.first()].mediaId})",
+        )
+        mixDjLead = items[freeOrderedIdx.first()].mediaId
         mixDjMoving = true
         try {
             player.replaceMediaItems(base, end, desired.map { items[it] })
@@ -2528,6 +2589,7 @@ class MusicService :
             mixDjJob?.cancel()
             mixDjSoonJob?.cancel()
         }
+        djUserQueuedIds.clear()
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
         if (!persistShuffleAcrossQueues && !restoringQueue) {
             player.shuffleModeEnabled = false
@@ -2791,9 +2853,12 @@ class MusicService :
     }
 
     fun playNext(items: List<MediaItem>) {
+        val markedItems = items.map { it.withDjQueuedMark() }
         // If queue is empty or player is idle, play immediately instead
         if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
-            player.setMediaItems(items)
+            djUserQueuedIds.clear()
+            djUserQueuedIds.addAll(markedItems.map { it.mediaId })
+            player.setMediaItems(markedItems)
             player.prepare()
             if (castConnectionHandler?.isCasting?.value != true) {
                 player.play()
@@ -2821,8 +2886,9 @@ class MusicService :
         val insertIndex = player.currentMediaItemIndex + 1
         val shuffleEnabled = player.shuffleModeEnabled
 
+        djUserQueuedIds.addAll(markedItems.map { it.mediaId })
         // Insert items immediately after the current item in the window/index space
-        player.addMediaItems(insertIndex, items)
+        player.addMediaItems(insertIndex, markedItems)
         player.prepare()
 
         if (shuffleEnabled) {
@@ -2884,6 +2950,7 @@ class MusicService :
     }
 
     fun addToQueue(items: List<MediaItem>) {
+        val markedItems = items.map { it.withDjQueuedMark() }
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
             val itemIds = items.map { it.mediaId }.toSet()
             val indicesToRemove = mutableListOf<Int>()
@@ -2901,12 +2968,24 @@ class MusicService :
             }
         }
 
-        player.addMediaItems(items)
+        djUserQueuedIds.addAll(markedItems.map { it.mediaId })
+        player.addMediaItems(markedItems)
         if (player.shuffleModeEnabled) {
             val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
         }
         player.prepare()
+    }
+
+    /** Marks the item at [index] as queued by the listener (queue drags), so DJ mode leaves it in place. */
+    internal fun markDjQueuedAt(index: Int) {
+        if (index !in 0 until player.mediaItemCount) return
+        if (index == player.currentMediaItemIndex) return
+        val item = player.getMediaItemAt(index)
+        if (!item.djQueuedMark) {
+            player.replaceMediaItem(index, item.withDjQueuedMark())
+        }
+        djUserQueuedIds += item.mediaId
     }
 
     fun toggleLibrary() {

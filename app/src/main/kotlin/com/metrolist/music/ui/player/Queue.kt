@@ -773,6 +773,7 @@ fun Queue(
 
                     if (!playerConnection.player.shuffleModeEnabled) {
                         playerConnection.player.moveMediaItem(safeFrom, safeTo)
+                        playerConnection.markDjQueuedAt(safeTo)
                     } else {
                         playerConnection.player.setShuffleOrder(
                             DefaultShuffleOrder(

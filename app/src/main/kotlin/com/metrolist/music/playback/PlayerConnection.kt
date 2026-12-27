@@ -513,6 +513,8 @@ class PlayerConnection(
 
     fun setMixDj(on: Boolean) = service.setMixDj(on)
 
+    fun markDjQueuedAt(index: Int) = service.markDjQueuedAt(index)
+
     fun mixDjRescan(allowData: Boolean) = service.mixDjRescan(allowData)
 
     fun setShuffleModeEnabled(enabled: Boolean) {
