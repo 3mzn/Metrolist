@@ -221,6 +221,10 @@
     <string name="show_cached_playlist">Show Cached playlist</string>
     <string name="enable_song_cache">Enable song cache</string>
     <string name="enable_song_cache_desc">Automatically cache songs for faster future playback</string>
+    <string name="cache_whole_song_while_playing">Cache whole songs while playing</string>
+    <string name="cache_whole_song_while_playing_desc">Finish downloading the current song in the background once it has played a third, and pre-cache the next two songs, so replays and seeks need no network. Wi-Fi only unless allowed below.</string>
+    <string name="cache_whole_song_on_cellular">Allow whole-song caching on mobile data</string>
+    <string name="cache_whole_song_on_cellular_desc">Download full songs in the background on mobile data</string>
     <string name="show_uploaded_playlist">Show Uploaded playlist</string>
     <string name="show_most_stats_playlists">Show Weekly and Monthly Most playlists</string>
     <string name="show_most_stats_playlists_desc">Create and show stats-based Most playlists in Stats and Library</string>

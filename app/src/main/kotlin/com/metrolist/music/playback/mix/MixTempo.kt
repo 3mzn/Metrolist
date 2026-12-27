@@ -76,6 +76,8 @@ class MixTempo(
     private val playing: () -> Boolean = { false },
     /** The song's audio is all on the phone now (a local file, a download, the song cache): quick, nothing copied. */
     private val onPhone: (id: String) -> Boolean = { false },
+    /** A whole-song background fetch for [id] is planned or running (playback service): wait for it instead of fetching again for the scan. */
+    private val cacheBusy: (id: String) -> Boolean = { false },
 ) {
     private val http = OkHttpClient()
     /** What came of saving a song whole for its scan ([saveAhead]). */
@@ -383,6 +385,9 @@ class MixTempo(
         fetches += fetch
         try {
             return stopsIfLetGo(fetch) {
+                // The whole-song cache fetch (when planned for this song) provides the scan's copy:
+                // wait for it (bounded), then [fetched] reads it from the phone instead of downloading again.
+                if (cacheBusy(id)) awaitCacheBusy(id)
                 fetching.withLock {
                     if (done() || failedLately(id) || fetch.stopped) return@withLock cached(id)
                     val file = File(context.cacheDir, "mix_$id.fetched.part")
@@ -495,6 +500,15 @@ class MixTempo(
      * song cancels the scans waiting for it ([PlaybackService.scanAhead]).
      */
     private suspend fun playersCopy(id: String): Boolean = withContext(Dispatchers.IO) { waitForCopy(id) }
+
+    /** Waits (bounded, without holding [fetching]) until the planned whole-song fetch for [id] finishes or the copy lands. */
+    private suspend fun awaitCacheBusy(id: String) {
+        withContext(Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(CACHE_BUSY_WAIT_MS) {
+                while (cacheBusy(id) && !onPhone(id)) kotlinx.coroutines.delay(PLAYERS_COPY_POLL_MS)
+            }
+        }
+    }
 
     private suspend fun waitForCopy(id: String): Boolean {
         if (onPhone(id)) return true
@@ -635,6 +649,8 @@ class MixTempo(
         @Volatile internal var playersCopyWaitMs = 20 * 60_000L
         /** How often it looks: a cheap look at the cache's index. */
         private const val PLAYERS_COPY_POLL_MS = 1_000L
+        /** How long a scan waits for the planned whole-song fetch of its song before fetching its own copy. */
+        private const val CACHE_BUSY_WAIT_MS = 60_000L
         /** DJ mode's quick scans running at once. */
         private const val QUICK_AT_ONCE = 3
         /** Samples per streaming decode chunk (~16 KB of floats). */

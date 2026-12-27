@@ -207,6 +207,8 @@ val MixDjFlowKey = stringPreferencesKey("mix_dj_flow")
 val MaxImageCacheSizeKey = intPreferencesKey("maxImageCacheSize")
 val MaxSongCacheSizeKey = intPreferencesKey("maxSongCacheSize")
 val EnableSongCacheKey = booleanPreferencesKey("enableSongCache")
+val CacheWholeSongWhilePlayingKey = booleanPreferencesKey("cacheWholeSongWhilePlaying")
+val CacheWholeSongOnCellularKey = booleanPreferencesKey("cacheWholeSongOnCellular")
 val DownloadLyricsWithDownloadsKey = booleanPreferencesKey("downloadLyricsWithDownloads")
 
 val PauseListenHistoryKey = booleanPreferencesKey("pauseListenHistory")

@@ -59,12 +59,14 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -79,6 +81,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.extractor.ExtractorsFactory
@@ -140,6 +143,8 @@ import com.metrolist.music.discord.DiscordActivityBuilder
 import com.metrolist.music.discord.DiscordTemplateRenderer
 import com.metrolist.music.discord.PresenceStatus
 import com.metrolist.music.constants.EnableLastFMScrobblingKey
+import com.metrolist.music.constants.CacheWholeSongOnCellularKey
+import com.metrolist.music.constants.CacheWholeSongWhilePlayingKey
 import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
@@ -442,6 +447,7 @@ class MusicService :
             local = { id, scratch -> mixLocalAudio(id, scratch) },
             playing = { ::player.isInitialized && player.isPlaying },
             onPhone = { id -> mixCachedWhole(id) },
+            cacheBusy = { id -> wholeCachePlanned.contains(id) },
         )
     }
 
@@ -544,6 +550,9 @@ class MusicService :
     @Inject
     @DownloadCache
     lateinit var downloadCache: Cache
+
+    @Inject
+    lateinit var downloadUtil: DownloadUtil
 
     lateinit var player: ExoPlayer
         private set
@@ -661,6 +670,10 @@ class MusicService :
     // Resolver hot-path pref: read per resolve per chunk on the loader thread.
     @Volatile
     private var cachedSongCacheEnabled = true
+    @Volatile
+    private var cachedCacheWholeSong = true
+    @Volatile
+    private var cachedCacheWholeSongOnCellular = false
     // contentLength memo for the resolver's cache-completeness probe, keyed by
     // songUrlCache generation so any invalidate() auto-misses. Nulls are never
     // memoized (falls back to the Room read and self-heals after a fetch).
@@ -674,6 +687,16 @@ class MusicService :
     // bytes), and never touches player state, so it cannot disturb the playing song.
     // Cancelled and restarted on every track change; only the latest run survives.
     private var streamWarmJob: Job? = null
+
+    // Whole-song caching while playing: per-track job that finishes the current song into the
+    // player cache after it has played a third, and pre-caches the next two. [wholeCachePlanned]
+    // holds the ids this session still intends to fetch (pending or in flight) so DJ/Mix scans
+    // wait for that one fetch instead of downloading the same song again for a scan.
+    private var wholeCacheJob: Job? = null
+    private val wholeCachePlanned = Collections.synchronizedSet(mutableSetOf<String>())
+    private val wholeCacheInFlight = Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var activeWholeCacheWriter: CacheWriter? = null
 
     // Tracks mediaIds for which a recoverSong() coroutine is currently in flight.
     //
@@ -1413,6 +1436,12 @@ class MusicService :
         }
         scope.launch {
             dataStore.data.map { it[EnableSongCacheKey] ?: true }.distinctUntilChanged().collect { cachedSongCacheEnabled = it }
+        }
+        scope.launch {
+            dataStore.data.map { it[CacheWholeSongWhilePlayingKey] ?: true }.distinctUntilChanged().collect { cachedCacheWholeSong = it }
+        }
+        scope.launch {
+            dataStore.data.map { it[CacheWholeSongOnCellularKey] ?: false }.distinctUntilChanged().collect { cachedCacheWholeSongOnCellular = it }
         }
         // Keep YTPlayerUtils in sync with the stream source toggles (Settings â†’ Stream sources).
         // Map to the derived set + distinctUntilChanged so an unrelated preference write doesn't
@@ -2686,6 +2715,192 @@ class MusicService :
         )
     }
 
+    /** Whether [item] may be whole-cached in the background: songs only — no locals, episodes, or live streams. */
+    private fun isWholeCacheCandidate(item: MediaItem): Boolean {
+        val id = item.mediaId
+        if (id.isBlank() || id.startsWith("file:") || id.startsWith("/")) return false
+        val song = item.toSong() ?: return false
+        return !song.isEpisode && !song.isLive
+    }
+
+    /** Whether an explicit download of [mediaId] is in flight (it owns the download cache; don't duplicate into the player cache). */
+    private fun isDownloadInFlight(mediaId: String): Boolean {
+        val download = downloadUtil.downloads.value[mediaId] ?: return false
+        return download.state != Download.STATE_COMPLETED &&
+            download.state != Download.STATE_STOPPED &&
+            download.state != Download.STATE_FAILED &&
+            download.state != Download.STATE_REMOVING
+    }
+
+    /**
+     * Whole-song caching while playing: once the current song has played a third, finish downloading
+     * it fully into the player cache in the background; the next two songs pre-cache shortly after
+     * playback starts. One fetch at a time; from the current song's third on, it outranks the
+     * upcoming fetches. Gate failures (paused, buffering a blend, metered network without the
+     * cellular toggle) just delay — the per-track job re-checks every poll.
+     *
+     * Marks nothing: Cache-playlist marking stays on the AUTO-transition path
+     * ([markCachedIfFullyDownloaded]), so a song finished here but skipped never joins that list.
+     * Planned ids stay in [wholeCachePlanned] until their attempt is done, so Mix scans wait for
+     * this one fetch instead of downloading the same song again.
+     */
+    private fun scheduleWholeSongCache(mediaItem: MediaItem?) {
+        wholeCacheJob?.cancel()
+        activeWholeCacheWriter?.cancel()
+        if (mediaItem == null || !::player.isInitialized) return
+        if (!cachedCacheWholeSong || !cachedSongCacheEnabled) return
+        if (::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom) return
+
+        val targetId = mediaItem.mediaId
+        if (targetId.isBlank()) return
+
+        // Next two songs in play order (shuffle/repeat-aware, deduplicated), captured on this
+        // thread before launching, like warmUpcomingStreams.
+        val upcomingItems = mutableListOf<MediaItem>()
+        runCatching {
+            var index = player.nextMediaItemIndex
+            var taken = 0
+            while (index != C.INDEX_UNSET && upcomingItems.size < WHOLE_CACHE_UPCOMING_COUNT && taken < 6) {
+                val item = player.getMediaItemAt(index)
+                if (item.mediaId.isNotBlank() && item.mediaId != targetId &&
+                    upcomingItems.none { it.mediaId == item.mediaId }
+                ) {
+                    upcomingItems += item
+                }
+                index = player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
+                taken++
+            }
+        }
+
+        val plannedIds = mutableListOf<String>()
+        if (isWholeCacheCandidate(mediaItem)) plannedIds += targetId
+        upcomingItems.forEach { if (isWholeCacheCandidate(it)) plannedIds += it.mediaId }
+        if (plannedIds.isEmpty()) return
+        wholeCachePlanned.addAll(plannedIds)
+
+        val startedAt = SystemClock.elapsedRealtime()
+        wholeCacheJob =
+            scope.launch {
+                try {
+                    var currentAttempted = false
+                    val upcomingAttempted = mutableSetOf<String>()
+                    while (isActive && player.currentMediaItem?.mediaId == targetId) {
+                        if (!cachedCacheWholeSong || !cachedSongCacheEnabled) break
+                        if (::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom) break
+                        val gated = !player.playWhenReady ||
+                            mixEngine?.blending == true ||
+                            !isNetworkConnected.value ||
+                            (!cachedCacheWholeSongOnCellular && !isUnmeteredNetwork())
+                        if (gated) {
+                            delay(WHOLE_CACHE_POLL_MS)
+                            continue
+                        }
+
+                        // Current song first once it has played a third (before that, the upcoming
+                        // fetches below may already be running — that's the upstream staging).
+                        if (!currentAttempted && isWholeCacheCandidate(mediaItem)) {
+                            val durationMs =
+                                player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                                    ?: mediaItem.toSong()?.durationSec?.times(1000L)?.takeIf { it > 0 }
+                            if (durationMs != null && player.currentPosition >= durationMs / 3) {
+                                currentAttempted = true
+                                fetchWholeSongToCache(targetId)
+                                continue
+                            }
+                        }
+
+                        val nextItem =
+                            upcomingItems.firstOrNull {
+                                it.mediaId !in upcomingAttempted && isWholeCacheCandidate(it)
+                            }
+                        if (nextItem != null && SystemClock.elapsedRealtime() - startedAt >= WHOLE_CACHE_UPCOMING_DELAY_MS) {
+                            upcomingAttempted += nextItem.mediaId
+                            fetchWholeSongToCache(nextItem.mediaId)
+                            continue
+                        }
+
+                        val currentPending = isWholeCacheCandidate(mediaItem) && !currentAttempted
+                        val upcomingPending =
+                            upcomingItems.any { it.mediaId !in upcomingAttempted && isWholeCacheCandidate(it) }
+                        if (!currentPending && !upcomingPending) break
+                        delay(WHOLE_CACHE_POLL_MS)
+                    }
+                } finally {
+                    wholeCachePlanned.removeAll(plannedIds.toSet())
+                }
+            }
+    }
+
+    /**
+     * Downloads [mediaId]'s whole file (byte 0 through its known contentLength) into the player
+     * cache without a player, via [CacheWriter] keyed by the bare mediaId — the same key playback
+     * writes under. Fails silently (returns false; the song just streams as before): an expired
+     * URL is invalidated and retried once with a fresh one. Completion is verified gap-free
+     * ([mixCachedWhole]), never trusted from "no exception".
+     */
+    private suspend fun fetchWholeSongToCache(mediaId: String) {
+        if (wholeCacheInFlight.contains(mediaId)) return
+        wholeCacheInFlight += mediaId
+        try {
+            withContext(Dispatchers.IO) {
+                if (mixCachedWhole(mediaId) || isDownloadInFlight(mediaId)) return@withContext
+                var attempt = 0
+                while (attempt < WHOLE_CACHE_MAX_ATTEMPTS && isActive) {
+                    attempt++
+                    // Resolves + stores the stream URL and FormatEntity; false when there is
+                    // nothing to fetch (local, quality-change bypass, offline, no stream).
+                    if (!fetchAndCacheStreamUrl(mediaId)) return@withContext
+                    if (mixCachedWhole(mediaId)) return@withContext
+                    val length =
+                        database.song(mediaId).first()?.format?.contentLength?.takeIf { it > 0 }
+                            ?: return@withContext
+                    val stream = songUrlCache[mediaId] ?: return@withContext
+                    val writer =
+                        CacheWriter(
+                            CacheDataSource
+                                .Factory()
+                                .setCache(playerCache)
+                                .setUpstreamDataSourceFactory(cacheUpstreamDataSourceFactory())
+                                .createDataSource(),
+                            DataSpec
+                                .Builder()
+                                .setUri(stream.url.toUri())
+                                .setKey(mediaId)
+                                .setPosition(0L)
+                                .setLength(length)
+                                .setHttpRequestHeaders(stream.requestHeaders)
+                                .build(),
+                            null,
+                            null,
+                        )
+                    activeWholeCacheWriter = writer
+                    val failure =
+                        try {
+                            writer.cache()
+                            null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            e
+                        } finally {
+                            if (activeWholeCacheWriter === writer) activeWholeCacheWriter = null
+                        }
+                    if (failure == null && mixCachedWhole(mediaId)) return@withContext
+                    songUrlCache.invalidate(mediaId)
+                    Timber.tag(TAG).d(
+                        "Whole-song cache fetch incomplete for $mediaId (attempt $attempt): ${failure?.message ?: "holes remain"}",
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Whole-song cache fetch failed for $mediaId")
+        } finally {
+            wholeCacheInFlight -= mediaId
+        }
+    }
+
     /**
      * Marks [mediaId] as belonging to the Cache Playlist by setting [dateDownload],
      * but ONLY if the full file (byte 0 through contentLength) is actually present
@@ -3574,6 +3789,7 @@ class MusicService :
         // Warm stream URLs for upcoming tracks (background IO only — never blocks
         // playback or the transition work above).
         warmUpcomingStreams()
+        scheduleWholeSongCache(mediaItem)
     }
 
     override fun onPlaybackStateChanged(
@@ -4445,6 +4661,25 @@ class MusicService :
         }
     }
 
+    /** Network data source (proxy-aware), shared by playback and the whole-song cache fetches. */
+    private fun cacheUpstreamDataSourceFactory(): DataSource.Factory =
+        DefaultDataSource.Factory(
+            this,
+            OkHttpDataSource.Factory(
+                OkHttpClient
+                    .Builder()
+                    .proxy(YouTube.proxy)
+                    .proxyAuthenticator { _, response ->
+                        YouTube.proxyAuth?.let { auth ->
+                            response.request
+                                .newBuilder()
+                                .header("Proxy-Authorization", auth)
+                                .build()
+                        } ?: response.request
+                    }.build(),
+            ),
+        )
+
     private fun createCacheDataSource(): CacheDataSource.Factory =
         CacheDataSource
             .Factory()
@@ -4453,24 +4688,7 @@ class MusicService :
                 CacheDataSource
                     .Factory()
                     .setCache(playerCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            this,
-                            OkHttpDataSource.Factory(
-                                OkHttpClient
-                                    .Builder()
-                                    .proxy(YouTube.proxy)
-                                    .proxyAuthenticator { _, response ->
-                                        YouTube.proxyAuth?.let { auth ->
-                                            response.request
-                                                .newBuilder()
-                                                .header("Proxy-Authorization", auth)
-                                                .build()
-                                        } ?: response.request
-                                    }.build(),
-                            ),
-                        ),
-                    ),
+                    .setUpstreamDataSourceFactory(cacheUpstreamDataSourceFactory()),
             ).setCacheWriteDataSinkFactory(null)
             .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
 
@@ -5925,6 +6143,12 @@ class MusicService :
         private const val INITIAL_BUFFER_RECOVERY_POSITION_MS = 5_000L
         // Upcoming-stream prefetch depth for warmUpcomingStreams().
         private const val STREAM_WARM_COUNT = 3
+        // Whole-song caching while playing: upcoming songs pre-cached per track, and how soon after
+        // playback starts their fetching may begin (upstream: 1.5 s; the current song waits for its third).
+        private const val WHOLE_CACHE_UPCOMING_COUNT = 2
+        private const val WHOLE_CACHE_UPCOMING_DELAY_MS = 1_500L
+        private const val WHOLE_CACHE_POLL_MS = 250L
+        private const val WHOLE_CACHE_MAX_ATTEMPTS = 2
         // Debounce for saveQueueToDisk(): snapshots collapse, teardown flushes sync.
         private const val QUEUE_SAVE_DEBOUNCE_MS = 2_000L
         private const val MAX_GAIN_MB = 300 // Maximum gain in millibels (3 dB)

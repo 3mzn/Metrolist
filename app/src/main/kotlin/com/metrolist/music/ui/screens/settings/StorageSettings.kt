@@ -54,6 +54,8 @@ import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.constants.CacheWholeSongOnCellularKey
+import com.metrolist.music.constants.CacheWholeSongWhilePlayingKey
 import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.DownloadLyricsWithDownloadsKey
 import com.metrolist.music.constants.MaxCanvasCacheSizeKey
@@ -126,6 +128,14 @@ fun StorageSettings(
     val (enableSongCache, onEnableSongCacheChange) = rememberPreference(
         key = EnableSongCacheKey,
         defaultValue = true
+    )
+    val (cacheWholeSong, onCacheWholeSongChange) = rememberPreference(
+        key = CacheWholeSongWhilePlayingKey,
+        defaultValue = true
+    )
+    val (cacheWholeSongOnCellular, onCacheWholeSongOnCellularChange) = rememberPreference(
+        key = CacheWholeSongOnCellularKey,
+        defaultValue = false
     )
     // 3072 MB. The ladder this slider walks lives below; the default has to be a member of it, or
     // `indexOf` returns -1 and the thumb has no position.
@@ -639,6 +649,56 @@ fun StorageSettings(
                         )
                     },
                     onClick = { onEnableSongCacheChange(!enableSongCache) }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.cached),
+                    title = { Text(stringResource(R.string.cache_whole_song_while_playing)) },
+                    description = { Text(stringResource(R.string.cache_whole_song_while_playing_desc)) },
+                    enabled = enableSongCache,
+                    trailingContent = {
+                        Switch(
+                            checked = cacheWholeSong,
+                            onCheckedChange = onCacheWholeSongChange,
+                            enabled = enableSongCache,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (cacheWholeSong) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { if (enableSongCache) onCacheWholeSongChange(!cacheWholeSong) }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.cached),
+                    title = { Text(stringResource(R.string.cache_whole_song_on_cellular)) },
+                    description = { Text(stringResource(R.string.cache_whole_song_on_cellular_desc)) },
+                    enabled = enableSongCache && cacheWholeSong,
+                    trailingContent = {
+                        Switch(
+                            checked = cacheWholeSongOnCellular,
+                            onCheckedChange = onCacheWholeSongOnCellularChange,
+                            enabled = enableSongCache && cacheWholeSong,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (cacheWholeSongOnCellular) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = {
+                        if (enableSongCache && cacheWholeSong) {
+                            onCacheWholeSongOnCellularChange(!cacheWholeSongOnCellular)
+                        }
+                    }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.cached),
