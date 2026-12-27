@@ -10,9 +10,9 @@ import androidx.room.PrimaryKey
 
 /**
  * One song's Mix scan (tempo/edges, key, loudness, shape), ported from Prism's scan
- * stores. A row with tempoVersion 3 and null bpm means scanned with no clear beat —
- * terminal, do not rescan. Versions mirror Prism: tempo 3 (2 = pre-edge scans), key 1,
- * shape 1.
+ * stores. A row with tempoVersion 4 and null bpm means scanned with no clear beat —
+ * terminal, do not rescan. Versions: tempo 4 (3 = possibly partly cached copies, rescanned
+ * once; 2 = pre-edge scans), key 1, shape 1.
  */
 @Entity(tableName = "mix_analysis")
 data class MixAnalysisEntity(

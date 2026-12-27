@@ -1288,7 +1288,19 @@ class MusicService :
                 crossfadeDuration = duration * 1000f // Convert to ms
                 crossfadeGapless = gapless
                 if (!enabled) {
-                    if (wasEnabled) releaseMixEngine()
+                    if (wasEnabled) {
+                        releaseMixEngine()
+                        // The running player was built for the engine (AudioTrack params
+                        // off); rebuild it so the hardware-audio setting applies again.
+                        // Skipped when a Listen Together room caused this flip (there the
+                        // local player isn't in charge) or the setting itself is already off.
+                        if (
+                            listenTogetherManager.roomState.value == null &&
+                            cachedAudioTrackPlaybackParams
+                        ) {
+                            recreateMainPlayer()
+                        }
+                    }
                 } else if (!wasEnabled && !firstCrossfadeEmit) {
                     // Crossfade just turned on (pref flip, or Listen Together ended):
                     // the running player predates the engine, so its AudioTrack
@@ -1597,6 +1609,13 @@ class MusicService :
         }
 
         newPlayer.setMediaItems(mediaItems, currentIndex, currentPosition)
+
+        // Publish before restoring repeat/shuffle: this service is already listening on
+        // the new player, and its handlers read the `player` field — restored after the
+        // assignment they would act on the released old player (shuffle order lost).
+        player = newPlayer
+        _playerFlow.value = newPlayer
+
         newPlayer.repeatMode = repeatMode
         newPlayer.shuffleModeEnabled = shuffleModeEnabled
         newPlayer.playbackParameters = playbackParameters
@@ -1604,8 +1623,6 @@ class MusicService :
         newPlayer.playWhenReady = playWhenReady
         newPlayer.prepare()
 
-        player = newPlayer
-        _playerFlow.value = newPlayer
         ensureMixEngine()
     }
 
@@ -1613,6 +1630,10 @@ class MusicService :
 
     private fun mixLocalAudio(id: String, scratch: File): Uri? {
         if (id.startsWith("file:") || id.startsWith("/")) return Uri.parse(id)
+        // Only a whole copy may be scanned: a partly cached song decodes fine up to where it stops,
+        // and its early "last sound" would be saved as the real one. Callers are on IO threads.
+        val length = runBlocking { database.song(id).first()?.format?.contentLength }
+        if (length == null || length <= 0) return null
         for (cache in listOf(downloadCache, playerCache)) {
             val spans = cache.getCachedSpans(id).sortedBy { it.position }
             if (spans.isEmpty() || spans.first().position != 0L) continue
@@ -1638,7 +1659,7 @@ class MusicService :
                     expected = span.position + span.length
                 }
             }
-            if (complete) return Uri.fromFile(scratch)
+            if (complete && expected >= length) return Uri.fromFile(scratch)
             scratch.delete()
         }
         return null

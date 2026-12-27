@@ -132,7 +132,9 @@ class MixTempo(
 
     private fun storeWhole(id: String, s: Scan) {
         val row = (analysis[id] ?: MixAnalysisEntity(songId = id)).copy(
-            tempoVersion = 3,
+            // Version 4: version-3 rows may come from partly cached copies (see mixLocalAudio);
+            // they rescan once (old()), while shapes and keys carried over in this copy survive.
+            tempoVersion = 4,
             bpm = s.tempo?.bpm,
             bpmConfidence = s.tempo?.confidence,
             firstSoundMs = s.tempo?.firstSoundMs,
@@ -215,11 +217,11 @@ class MixTempo(
 
     private fun scanned(id: String) = analysis.containsKey(id)
 
-    /** Scanned before the song's fade-out and intro were measured (for Mix's Auto length): scanned again once. */
-    private fun old(id: String) = analysis[id]?.tempoVersion == 2
+    /** Scanned before the song's fade-out and intro were measured (for Mix's Auto length), or at version 3 (partly cached copies): scanned again once. */
+    private fun old(id: String) = analysis[id]?.tempoVersion?.let { it == 2 || it == 3 } == true
 
     private fun MixAnalysisEntity.toTempoOrNull(): Tempo? {
-        if (tempoVersion != 3 && tempoVersion != 2) return null
+        if (tempoVersion != 4) return null
         return Tempo(
             bpm ?: return null,
             bpmConfidence ?: return null,
