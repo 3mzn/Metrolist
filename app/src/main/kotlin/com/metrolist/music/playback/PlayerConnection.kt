@@ -30,6 +30,13 @@ import com.metrolist.music.extensions.currentMetadata
 import com.metrolist.music.extensions.getCurrentQueueIndex
 import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
+import com.metrolist.music.playback.mix.CrossfadeCurve
+import com.metrolist.music.playback.mix.MixPreview
+import com.metrolist.music.playback.mix.MusicKey
+import com.metrolist.music.playback.mix.SongShape
+import com.metrolist.music.playback.mix.Tempo
+import com.metrolist.music.playback.mix.Transition
+import com.metrolist.music.ui.player.TransitionPair
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.withUpdatedMetadata
 import com.metrolist.music.models.toMediaMetadata
@@ -41,6 +48,7 @@ import com.metrolist.music.utils.reportException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -450,6 +458,50 @@ class PlayerConnection(
     }
 
     var onRestartSong: (() -> Unit)? = null
+
+    private val _mixTransitionOpen = MutableStateFlow<TransitionPair?>(null)
+    val mixTransitionOpen = _mixTransitionOpen.asStateFlow()
+
+    fun requestMixTransitionEditor(pair: TransitionPair) {
+        _mixTransitionOpen.value = pair
+    }
+
+    fun clearMixTransitionEditor() {
+        _mixTransitionOpen.value = null
+    }
+
+    val mixPreview: MixPreview
+        get() = service.mixPreview
+
+    fun mixCurveValue(): CrossfadeCurve = service.mixCurveValue()
+
+    fun mixTempoCached(id: String): Tempo? = service.mixTempoCached(id)
+
+    fun mixTempoKey(id: String): MusicKey? = service.mixTempoKey(id)
+
+    fun mixTempoShape(id: String): SongShape? = service.mixTempoShape(id)
+
+    suspend fun mixMeasureSong(id: String, network: Boolean) = service.mixMeasureSong(id, network)
+
+    suspend fun mixGetTransition(playlistId: String, from: String, to: String) =
+        service.mixGetTransition(playlistId, from, to)
+
+    suspend fun mixSaveTransition(playlistId: String, from: String, to: String, t: Transition) =
+        service.mixSaveTransition(playlistId, from, to, t)
+
+    suspend fun mixResetTransition(playlistId: String, from: String, to: String) =
+        service.mixResetTransition(playlistId, from, to)
+
+    /** The current→next pair for the transition editor, or null when there is none to customize. */
+    fun mixTransitionPair(): TransitionPair? {
+        val current = getPlayerOrNull() ?: return null
+        val playlistId = service.currentPlaylistId ?: return null
+        val from = current.currentMediaItem?.metadata ?: return null
+        val nextIndex = current.nextMediaItemIndex.takeIf { it >= 0 } ?: return null
+        val to = current.getMediaItemAt(nextIndex).metadata ?: return null
+        if (from.id == to.id) return null
+        return TransitionPair(playlistId, from, to)
+    }
 
     fun seekToPrevious() {
         try {

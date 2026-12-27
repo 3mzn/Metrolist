@@ -85,6 +85,8 @@ import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.ui.player.TransitionEditor
+import com.metrolist.music.ui.player.TransitionPair
 import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.listentogether.ConnectionState
@@ -394,6 +396,31 @@ fun PlayerMenu(
             Material3MenuGroup(
                 items =
                     buildList {
+                        playerConnection.mixTransitionPair()?.let { pair ->
+                            add(
+                                Material3MenuItemData(
+                                    title = { Text(text = stringResource(R.string.transition_edit)) },
+                                    description = {
+                                        Text(
+                                            text = stringResource(R.string.transition_from_to, pair.from.title, pair.to.title),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.linear_scale),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        onDismiss()
+                                        playerConnection.requestMixTransitionEditor(pair)
+                                    },
+                                ),
+                            )
+                        }
                         // Don't show "View Artist" for podcasts - only show "View Podcast"
                         if (artists.isNotEmpty() && !isPodcast) {
                             add(
@@ -759,6 +786,7 @@ fun PlayerMenu(
             )
         }
     }
+
 }
 
 @Composable

@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.playlist
 
+import com.metrolist.music.db.entities.PlaylistEntity
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -304,7 +306,8 @@ fun CachePlaylistScreen(
                                             ListQueue(
                                                 title = "Cache Songs",
                                                 items = cachedSongs.map { it.toMediaItem() },
-                                                startIndex = cachedSongs.indexOfFirst { it.id == song.id }
+                                                startIndex = cachedSongs.indexOfFirst { it.id == song.id },
+                                                sourcePlaylistId = PlaylistEntity.CACHED_PLAYLIST_ID,
                                             )
                                         )
                                     }
@@ -540,6 +543,7 @@ private fun CachePlaylistHeader(
                         ListQueue(
                             title = "Cache Songs",
                             items = songs.shuffled().map { it.toMediaItem() },
+                            sourcePlaylistId = PlaylistEntity.CACHED_PLAYLIST_ID,
                         )
                     )
                 },
@@ -566,6 +570,7 @@ private fun CachePlaylistHeader(
                         ListQueue(
                             title = "Cache Songs",
                             items = songs.map { it.toMediaItem() },
+                            sourcePlaylistId = PlaylistEntity.CACHED_PLAYLIST_ID,
                         )
                     )
                 },

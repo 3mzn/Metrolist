@@ -47,6 +47,7 @@ data class PlaylistEntity(
     companion object {
         const val LIKED_PLAYLIST_ID = "LP_LIKED"
         const val DOWNLOADED_PLAYLIST_ID = "LP_DOWNLOADED"
+        const val CACHED_PLAYLIST_ID = "LP_CACHED"
         const val WEEKLY_MOST_PLAYLIST_ID = "LP_WEEKLY_MOST"
         const val MONTHLY_MOST_PLAYLIST_ID = "LP_MONTHLY_MOST"
         const val TO_LISTEN_PLAYLIST_ID = "LP_TO_LISTEN"

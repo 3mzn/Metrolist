@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.library
 
+import com.metrolist.music.db.entities.PlaylistEntity
+
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -498,6 +500,7 @@ fun LibrarySongsScreen(
                                             title = queueAllSongsStr,
                                             items = filteredSongs.map { it.toMediaItem() },
                                             startIndex = index,
+                                            sourcePlaylistId = PlaylistEntity.LIKED_PLAYLIST_ID,
                                         ),
                                     )
                                 }
@@ -528,6 +531,7 @@ fun LibrarySongsScreen(
                         ListQueue(
                             title = queueAllSongsStr,
                             items = filteredSongs.shuffled().map { it.toMediaItem() },
+                            sourcePlaylistId = PlaylistEntity.LIKED_PLAYLIST_ID,
                         ),
                     )
                 }

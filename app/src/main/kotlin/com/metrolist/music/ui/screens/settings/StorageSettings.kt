@@ -160,11 +160,6 @@ fun StorageSettings(
         false,
     )
 
-    var mixEngineDev by rememberPreference(MixEngineDevKey, false)
-    var mixBeatMatch by rememberPreference(MixBeatMatchKey, false)
-    var mixDjMoves by rememberPreference(MixDjMovesKey, false)
-    var mixScanCellular by rememberPreference(MixScanOnCellularKey, false)
-
     val songSharingRepository = remember {
         EntryPointAccessors.fromApplication(
             context.applicationContext,
@@ -616,58 +611,6 @@ fun StorageSettings(
                                         }
                                     }
                                 },
-                            )
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.cached),
-                        title = { Text(stringResource(R.string.mix_engine_dev_title)) },
-                        description = {
-                            Text(text = stringResource(R.string.mix_engine_dev_subtitle))
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = mixEngineDev,
-                                onCheckedChange = { enabled -> mixEngineDev = enabled },
-                            )
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.cached),
-                        title = { Text(stringResource(R.string.mix_beat_match_title)) },
-                        description = {
-                            Text(text = stringResource(R.string.mix_beat_match_subtitle))
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = mixBeatMatch,
-                                onCheckedChange = { enabled -> mixBeatMatch = enabled },
-                            )
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.cached),
-                        title = { Text(stringResource(R.string.mix_dj_moves_title)) },
-                        description = {
-                            Text(text = stringResource(R.string.mix_dj_moves_subtitle))
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = mixDjMoves,
-                                onCheckedChange = { enabled -> mixDjMoves = enabled },
-                            )
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.cached),
-                        title = { Text(stringResource(R.string.mix_scan_cellular_title)) },
-                        description = {
-                            Text(text = stringResource(R.string.mix_scan_cellular_subtitle))
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = mixScanCellular,
-                                onCheckedChange = { enabled -> mixScanCellular = enabled },
                             )
                         },
                     ),

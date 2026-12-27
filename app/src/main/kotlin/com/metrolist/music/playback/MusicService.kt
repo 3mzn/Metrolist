@@ -148,6 +148,8 @@ import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.MixBeatMatchKey
+import com.metrolist.music.constants.MixAutoLengthKey
+import com.metrolist.music.constants.MixCurveKey
 import com.metrolist.music.constants.MixDjMovesKey
 import com.metrolist.music.constants.MixEngineDevKey
 import com.metrolist.music.constants.MixScanOnCellularKey
@@ -165,6 +167,10 @@ import com.metrolist.music.playback.mix.TransitionFx
 import com.metrolist.music.playback.mix.SoundAligner
 import com.metrolist.music.playback.mix.SoundProbe
 import com.metrolist.music.playback.mix.SoundWatch
+import com.metrolist.music.playback.mix.MixPreview
+import com.metrolist.music.playback.mix.SongShape
+import com.metrolist.music.playback.mix.Tempo
+import com.metrolist.music.playback.mix.Transition
 import com.metrolist.music.playback.mix.TransitionStore
 import com.metrolist.music.constants.MediaSessionConstants.CommandAddToTargetPlaylist
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleLike
@@ -362,6 +368,12 @@ class MusicService :
 
     @Volatile
     private var mixDjMovesEnabled = false
+
+    @Volatile
+    private var mixAutoLengthEnabled = true
+
+    @Volatile
+    private var mixCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER
 
     private var mixScanJob: Job? = null
 
@@ -1101,6 +1113,18 @@ class MusicService :
             .distinctUntilChanged()
             .collectLatest(scope) { mixDjMovesEnabled = it }
 
+        dataStore.data
+            .map { it[MixAutoLengthKey] ?: true }
+            .distinctUntilChanged()
+            .collectLatest(scope) { mixAutoLengthEnabled = it }
+
+        dataStore.data
+            .map { it[MixCurveKey] ?: 0 }
+            .distinctUntilChanged()
+            .collectLatest(scope) { ordinal ->
+                mixCurve = CrossfadeCurve.entries.getOrElse(ordinal) { CrossfadeCurve.EQUAL_POWER }
+            }
+
         var isFirstAudioTrackParamsEmit = true
         dataStore.data
             .map { it[AudioTrackPlaybackParamsKey] ?: true }
@@ -1740,7 +1764,7 @@ class MusicService :
                     null
                 }
             },
-            auto = { true },
+            auto = { mixAutoLengthEnabled },
             beatMatch = { mixBeatMatchEnabled },
             harmonic = { from, to ->
                 if (!mixBeatMatchEnabled) {
@@ -1779,12 +1803,38 @@ class MusicService :
             soundApart = { shift -> mixSoundAligner.apart(shift.heard) },
             effectiveVolume = { calculateEffectiveVolume() },
             state = mixState,
+            curve = { mixCurve },
         ).also { it.start() }
         Timber.tag(TAG).i("Mix engine started (dev)")
         scope.launch { runCatching { mixTempo.preload() } }
         currentPlaylistId?.let { mixTransitionStore.follow(it) }
         scheduleMixScans()
     }
+
+    internal val mixPreview: MixPreview by lazy {
+        MixPreview(scope) { _, fx -> runCatching { createMixTailPlayer(ShiftProcessor(), fx) }.getOrNull() }
+    }
+
+    internal fun mixCurveValue(): CrossfadeCurve = mixCurve
+
+    internal fun mixTempoCached(id: String): Tempo? = mixTempo.cached(id)
+
+    internal fun mixTempoKey(id: String): MusicKey? = mixTempo.key(id)
+
+    internal fun mixTempoShape(id: String): SongShape? = mixTempo.shape(id)
+
+    internal suspend fun mixMeasureSong(id: String, network: Boolean) {
+        mixTempo.measure(id, network = network, edges = true, key = true)
+    }
+
+    internal suspend fun mixGetTransition(playlistId: String, from: String, to: String) =
+        mixTransitionStore.get(playlistId, from, to)
+
+    internal suspend fun mixSaveTransition(playlistId: String, from: String, to: String, t: Transition) =
+        mixTransitionStore.save(playlistId, from, to, t)
+
+    internal suspend fun mixResetTransition(playlistId: String, from: String, to: String) =
+        mixTransitionStore.reset(playlistId, from, to)
 
     private fun releaseMixEngine() {
         mixEngine?.release()

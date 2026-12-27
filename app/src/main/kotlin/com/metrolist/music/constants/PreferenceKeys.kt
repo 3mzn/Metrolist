@@ -199,6 +199,8 @@ val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
 val MixEngineDevKey = booleanPreferencesKey("mix_engine_dev_prism")
 val MixBeatMatchKey = booleanPreferencesKey("mix_beat_match")
 val MixDjMovesKey = booleanPreferencesKey("mix_dj_moves")
+val MixAutoLengthKey = booleanPreferencesKey("mix_auto_length")
+val MixCurveKey = intPreferencesKey("mix_curve")
 val MixScanOnCellularKey = booleanPreferencesKey("mix_scan_on_cellular")
 
 val MaxImageCacheSizeKey = intPreferencesKey("maxImageCacheSize")

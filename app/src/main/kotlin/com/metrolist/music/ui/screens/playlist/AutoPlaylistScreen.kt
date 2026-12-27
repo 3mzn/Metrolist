@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.playlist
 
+import com.metrolist.music.db.entities.PlaylistEntity
+
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -551,6 +553,7 @@ fun AutoPlaylistScreen(
                         item(key = "playlist_header") {
                             AutoPlaylistHeader(
                                 name = playlist,
+                                playlistId = playlistId,
                                 songs = songs!!,
                                 likeLength = likeLength,
                                 downloadState = downloadState,
@@ -642,6 +645,11 @@ fun AutoPlaylistScreen(
                                                         title = playlist,
                                                         items = songs!!.map { it.toMediaItem() },
                                                         startIndex = songs!!.indexOfFirst { it.id == song.id },
+                                                         sourcePlaylistId = when (playlistId) {
+                                                             "liked" -> PlaylistEntity.LIKED_PLAYLIST_ID
+                                                             "downloaded" -> PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+                                                             else -> playlistId
+                                                         },
                                                     ),
                                                 )
                                             }
@@ -867,6 +875,7 @@ fun AutoPlaylistScreen(
 @Composable
 private fun AutoPlaylistHeader(
     name: String,
+    playlistId: String,
     songs: List<Song>,
     likeLength: Int,
     downloadState: Int,
@@ -953,6 +962,11 @@ private fun AutoPlaylistHeader(
                         ListQueue(
                             title = name,
                             items = songs.shuffled().map { it.toMediaItem() },
+                            sourcePlaylistId = when (playlistId) {
+                                "liked" -> PlaylistEntity.LIKED_PLAYLIST_ID
+                                "downloaded" -> PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+                                else -> playlistId
+                            },
                         ),
                     )
                 },
@@ -979,6 +993,11 @@ private fun AutoPlaylistHeader(
                         ListQueue(
                             title = name,
                             items = songs.map { it.toMediaItem() },
+                            sourcePlaylistId = when (playlistId) {
+                                "liked" -> PlaylistEntity.LIKED_PLAYLIST_ID
+                                "downloaded" -> PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+                                else -> playlistId
+                            },
                         ),
                     )
                 },

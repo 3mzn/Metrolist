@@ -5,15 +5,18 @@
 
 package com.metrolist.music.playback.mix
 
-/**
- * Crossfade volume curve. Display labels/details are added with the settings UI;
- * the engine logic needs only the names and [gains].
- */
-enum class CrossfadeCurve {
-    EQUAL_POWER,
-    LINEAR,
-    S_CURVE,
-    DJ_CUT;
+import androidx.annotation.StringRes
+import com.metrolist.music.R
+
+/** Crossfade volume curve: display label/detail plus the gain law itself. */
+enum class CrossfadeCurve(
+    @StringRes val labelRes: Int,
+    @StringRes val detailRes: Int,
+) {
+    EQUAL_POWER(R.string.smooth, R.string.equal_power_the_loudness_holds_all),
+    LINEAR(R.string.straight, R.string.one_goes_down_as_the_other),
+    S_CURVE(R.string.gentle, R.string.slow_at_both_ends_quicker_in),
+    DJ_CUT(R.string.dj_cut, R.string.both_play_at_full_then_a);
 
     /** The (incoming, outgoing) volumes at [p] (0 … 1) of the way through the blend. */
     fun gains(p: Float): Pair<Float, Float> {

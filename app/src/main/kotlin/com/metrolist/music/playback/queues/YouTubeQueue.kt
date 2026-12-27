@@ -17,6 +17,9 @@ class YouTubeQueue(
     private var endpoint: WatchEndpoint,
     override val preloadItem: MediaMetadata? = null,
 ) : Queue {
+    /** Remote playlists keep their id (saved transitions key by it); radio mixes don't. */
+    override val sourcePlaylistId: String?
+        get() = endpoint.playlistId?.takeIf { !it.startsWith("RD") }
     private var continuation: String? = null
     private var retryCount = 0
     private val maxRetries = 3

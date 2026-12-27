@@ -1486,6 +1486,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    if (playerConnection != null) {
+                        val mixPair by playerConnection.mixTransitionOpen.collectAsStateWithLifecycle(initialValue = null)
+                        mixPair?.let { pair ->
+                            com.metrolist.music.ui.player.TransitionEditor(pair, playerConnection) {
+                                playerConnection.clearMixTransitionEditor()
+                            }
+                        }
+                    }
 
                 }
             }
