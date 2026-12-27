@@ -27,6 +27,8 @@ import android.media.audiofx.AudioEffect
 import com.metrolist.music.playback.audio.VolumeNormalizationAudioProcessor
 import com.metrolist.music.utils.safeDataStoreEdit
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
@@ -52,6 +54,7 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import androidx.media3.common.Player.STATE_IDLE
 import androidx.media3.common.Timeline
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -143,6 +146,26 @@ import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.MediaSessionConstants
+import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.MixBeatMatchKey
+import com.metrolist.music.constants.MixDjMovesKey
+import com.metrolist.music.constants.MixEngineDevKey
+import com.metrolist.music.constants.MixScanOnCellularKey
+import com.metrolist.music.playback.mix.CrossfadeCurve
+import com.metrolist.music.playback.mix.MixCounters
+import com.metrolist.music.playback.mix.MixEngine
+import com.metrolist.music.playback.mix.MixState
+import com.metrolist.music.playback.mix.MixTempo
+import com.metrolist.music.playback.mix.ShiftProcessor
+import com.metrolist.music.playback.mix.mixWhyHeld
+import com.metrolist.music.playback.mix.mixWhyNot
+import com.metrolist.music.playback.mix.MixStreams
+import com.metrolist.music.playback.mix.MusicKey
+import com.metrolist.music.playback.mix.TransitionFx
+import com.metrolist.music.playback.mix.SoundAligner
+import com.metrolist.music.playback.mix.SoundProbe
+import com.metrolist.music.playback.mix.SoundWatch
+import com.metrolist.music.playback.mix.TransitionStore
 import com.metrolist.music.constants.MediaSessionConstants.CommandAddToTargetPlaylist
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleLike
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleRepeatMode
@@ -255,6 +278,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.io.File
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.time.LocalDateTime
@@ -321,6 +345,57 @@ class MusicService :
     private var isPausedByVolumeMute = false
 
     private var crossfadeEnabled = false
+
+    // Dev switch: selects the ported Mix engine over the built-in crossfade in Phase 1b+.
+    @Volatile
+    private var mixEngineDevEnabled = false
+
+    private var mixEngine: MixEngine? = null
+    private val mixState = MixState()
+    private val mixTransitionFx = TransitionFx()
+    private val mixSoundProbe = SoundProbe()
+    private val mixSoundAligner: SoundAligner by lazy { SoundAligner(mixSoundProbe.ring, scope) }
+    private val mixSoundWatch: SoundWatch by lazy { SoundWatch(mixSoundProbe.ring, mixSoundAligner) }
+
+    @Volatile
+    private var mixBeatMatchEnabled = false
+
+    @Volatile
+    private var mixDjMovesEnabled = false
+
+    private var mixScanJob: Job? = null
+
+    private val mixTempo: MixTempo by lazy {
+        MixTempo(
+            context = this,
+            dao = database.mixAnalysisDao,
+            scope = scope,
+            streams = mixStreams,
+            local = { id, scratch -> mixLocalAudio(id, scratch) },
+            playing = { ::player.isInitialized && player.isPlaying },
+        )
+    }
+
+    private val mixTransitionStore: TransitionStore by lazy {
+        TransitionStore(database.mixTransitionDao, scope)
+    }
+
+    private val mixStreams = object : MixStreams {
+        override fun smallestAudio(id: String): MixStreams.AudioInfo? = runBlocking {
+            val data = YTPlayerUtils.playerResponseForPlayback(
+                videoId = id,
+                audioQuality = AudioQuality.LOW,
+                connectivityManager = connectivityManager,
+            ).getOrNull() ?: return@runBlocking null
+            MixStreams.AudioInfo(
+                url = data.streamUrl,
+                contentLength = data.format.contentLength ?: -1,
+                durationSec = data.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
+            )
+        }
+    }
+
+    private var lastMixTailEq: CustomEqualizerAudioProcessor? = null
     private var crossfadeDuration = 5000f
     private var crossfadeGapless = true
     private var crossfadeMessage: PlayerMessage? = null
@@ -396,6 +471,10 @@ class MusicService :
     private val sleepTimerVolumeMultiplier = MutableStateFlow(1f)
     private val audioFocusVolumeMultiplier = MutableStateFlow(1f)
 
+    // True while the Mix engine owns player.volume writes during a blend.
+    @Volatile
+    var mixOwnsVolume = false
+
     fun toggleMute() {
         val newMutedState = !isMuted.value
         isMuted.value = newMutedState
@@ -407,7 +486,7 @@ class MusicService :
         applyEffectiveVolume()
     }
 
-    private fun calculateEffectiveVolume(
+    internal fun calculateEffectiveVolume(
         volume: Float = playerVolume.value,
         muted: Boolean = isMuted.value,
         sleepTimerMultiplier: Float = sleepTimerVolumeMultiplier.value,
@@ -418,7 +497,7 @@ class MusicService :
     }
 
     private fun applyEffectiveVolume() {
-        if (!::player.isInitialized || isCrossfading) return
+        if (!::player.isInitialized || isCrossfading || mixOwnsVolume) return
         player.volume = calculateEffectiveVolume()
     }
 
@@ -915,7 +994,7 @@ class MusicService :
                 focusMultiplier = focusMultiplier,
             )
         }.collectLatest(scope) {
-            if (!isCrossfading) {
+            if (!isCrossfading && !mixOwnsVolume) {
                 player.volume = it
             }
         }
@@ -990,14 +1069,37 @@ class MusicService :
         combine(
             dataStore.data.map { it[AudioOffload] ?: false },
             dataStore.data.map { it[CrossfadeEnabledKey] ?: false },
-        ) { offloadPref, crossfadeEnabled ->
+            dataStore.data.map { it[MixEngineDevKey] ?: false },
+        ) { offloadPref, crossfadeEnabled, mixDev ->
             // Force disable offload if crossfade is enabled to prevent volume ramp issues
-            if (crossfadeEnabled) false else offloadPref
+            if (crossfadeEnabled || mixDev) false else offloadPref
         }.distinctUntilChanged()
             .collectLatest(scope) { useOffload ->
                 player.setOffloadEnabled(useOffload)
                 secondaryPlayer?.setOffloadEnabled(useOffload)
             }
+
+        dataStore.data
+            .map { it[MixEngineDevKey] ?: false }
+            .distinctUntilChanged()
+            .collectLatest(scope) { enabled ->
+                mixEngineDevEnabled = enabled
+                if (enabled) {
+                    ensureMixEngine()
+                } else {
+                    releaseMixEngine()
+                }
+            }
+
+        dataStore.data
+            .map { it[MixBeatMatchKey] ?: false }
+            .distinctUntilChanged()
+            .collectLatest(scope) { mixBeatMatchEnabled = it }
+
+        dataStore.data
+            .map { it[MixDjMovesKey] ?: false }
+            .distinctUntilChanged()
+            .collectLatest(scope) { mixDjMovesEnabled = it }
 
         var isFirstAudioTrackParamsEmit = true
         dataStore.data
@@ -1011,6 +1113,11 @@ class MusicService :
 
                 Timber.tag("MusicService").i("AudioTrackPlaybackParams changed to: $useAudioTrackParams")
 
+                // Recreating the player mid-crossfade orphans the fading player; wait it out.
+                while (isCrossfading) {
+                    delay(200)
+                }
+
                 val currentIndex = player.currentMediaItemIndex
                 val currentPosition = player.currentPosition
                 val playWhenReady = player.playWhenReady
@@ -1021,6 +1128,8 @@ class MusicService :
                 val mediaItems = List(player.mediaItemCount) { index ->
                     player.getMediaItemAt(index)
                 }
+
+                releaseMixEngine()
 
                 player.removeListener(this)
                 sleepTimer?.let { player.removeListener(it) }
@@ -1048,9 +1157,13 @@ class MusicService :
 
                 player = newPlayer
                 _playerFlow.value = newPlayer
+                ensureMixEngine()
 
                 Timber.tag("MusicService").i("Player recreated with AudioTrackPlaybackParams: $useAudioTrackParams")
             }
+
+        // Leftover Mix scan scratch files from a killed process (Prism has no sweep; fork addition).
+        cacheDir.listFiles()?.filter { it.name.startsWith("mix_") || it.name.startsWith("djq_") }?.forEach { it.delete() }
 
         // Initialize Discord RPC manager (rehydrates token, reconnects gateway)
         if (!DiscordRpcManager.isInitialized()) {
@@ -1408,7 +1521,7 @@ class MusicService :
             ExoPlayer
                 .Builder(this)
                 .setMediaSourceFactory(createMediaSourceFactory())
-                .setRenderersFactory(createRenderersFactory(normalizationProcessor, eqProcessor, silenceProcessor, useAudioTrackPlaybackParams))
+                .setRenderersFactory(createRenderersFactory(normalizationProcessor, eqProcessor, silenceProcessor, useAudioTrackPlaybackParams, fxProcessor = mixTransitionFx, soundProbe = mixSoundProbe))
                 .setLoadControl(
                     // Start playback once ~750ms is buffered (media3's default is 1000ms) so first
                     // audio is audible a touch sooner. min/max/after-rebuffer match the media3 1.x
@@ -1430,6 +1543,11 @@ class MusicService :
                 ).setSeekBackIncrementMs(5000)
                 .setSeekForwardIncrementMs(5000)
                 .setDeviceVolumeControlEnabled(true)
+                // Media3 1.11 enables dynamic scheduling by default, which batches playback
+                // position updates. Word-synced lyrics read player.currentPosition every
+                // frame, so batched updates make the highlight step instead of wipe smoothly.
+                // Keep the static work loop (pre-1.11 behaviour).
+                .experimentalSetDynamicSchedulingEnabled(false)
                 .build()
 
         playerNormalizationProcessors[player] = normalizationProcessor
@@ -1440,12 +1558,13 @@ class MusicService :
         if (prefs != null) {
             val offload = prefs[AudioOffload] ?: false
             val crossfade = prefs[CrossfadeEnabledKey] ?: false
-            player.setOffloadEnabled(if (crossfade) false else offload)
+            val mixDev = prefs[MixEngineDevKey] ?: false
+            player.setOffloadEnabled(if (crossfade || mixDev) false else offload)
             player.skipSilenceEnabled = prefs[SkipSilenceKey] ?: false
         } else {
             // crossfadeEnabled is the live cached value (kept in sync by its collector).
             player.apply {
-                setOffloadEnabled(if (crossfadeEnabled) false else cachedAudioOffload)
+                setOffloadEnabled(if (crossfadeEnabled || mixEngineDevEnabled) false else cachedAudioOffload)
                 skipSilenceEnabled = cachedSkipSilence
             }
         }
@@ -1458,6 +1577,214 @@ class MusicService :
             _playerFlow.value = player
         }
         return player
+    }
+
+    // --- Mix engine (dev switch, Phase 1b): plain auto-length blends, no scans/moves/FX yet ---
+
+    private fun mixLocalAudio(id: String, scratch: File): Uri? {
+        if (id.startsWith("file:") || id.startsWith("/")) return Uri.parse(id)
+        for (cache in listOf(downloadCache, playerCache)) {
+            val spans = cache.getCachedSpans(id).sortedBy { it.position }
+            if (spans.isEmpty() || spans.first().position != 0L) continue
+            var expected = 0L
+            var complete = true
+            scratch.outputStream().use { out ->
+                for (span in spans) {
+                    if (span.position > expected) {
+                        complete = false
+                        break
+                    }
+                    val spanFile = span.file ?: continue
+                    spanFile.inputStream().use { input ->
+                        var remaining = span.length
+                        val buf = ByteArray(64 * 1024)
+                        while (remaining > 0) {
+                            val read = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                            if (read < 0) break
+                            out.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                    expected = span.position + span.length
+                }
+            }
+            if (complete) return Uri.fromFile(scratch)
+            scratch.delete()
+        }
+        return null
+    }
+
+    private fun isUnmeteredNetwork(): Boolean {
+        if (!::connectivityManager.isInitialized) return false
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun scheduleMixScans() {
+        if (!mixEngineDevEnabled || !::player.isInitialized) return
+        mixScanJob?.cancel()
+        val targetId = player.currentMediaItem?.mediaId ?: return
+        mixScanJob = scope.launch {
+            while (isActive && player.currentMediaItem?.mediaId == targetId && player.currentPosition < 5_000) {
+                delay(250)
+            }
+            if (!isActive || player.currentMediaItem?.mediaId != targetId) return@launch
+            val network = isUnmeteredNetwork() ||
+                (dataStore.data.first()[MixScanOnCellularKey] ?: false)
+            val ahead = mutableListOf<String>()
+            var index = player.nextMediaItemIndex
+            var taken = 0
+            while (index != C.INDEX_UNSET && taken < 2) {
+                player.getMediaItemAt(index).mediaId.takeIf { it.isNotBlank() }?.let { ahead += it }
+                index = player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
+                taken++
+            }
+            mixTempo.measure(targetId, network = false, upNext = true)
+            for (id in ahead) {
+                if (!isActive || player.currentMediaItem?.mediaId != targetId) break
+                mixTempo.measure(id, network = network, ahead = true)
+            }
+        }
+    }
+
+    private fun mayMixBlend(from: MediaItem, to: MediaItem): Boolean {
+        if (from.metadata?.isVideoSong == true || to.metadata?.isVideoSong == true) return false
+        if (castConnectionHandler?.isCasting?.value == true) return false
+        if (::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom) return false
+        if (sleepTimer?.pauseWhenSongEnd == true) return false
+        // Same-album gapless stays gapless when the crossfade gapless setting is on.
+        if (crossfadeGapless) {
+            val fromAlbum = from.mediaMetadata.albumTitle
+            val toAlbum = to.mediaMetadata.albumTitle
+            if (fromAlbum != null && fromAlbum == toAlbum) return false
+        }
+        return true
+    }
+
+    private fun mixTailLoadControl(): DefaultLoadControl {
+        val aheadMs = MixEngine.TAIL_BUFFER_MS.toInt()
+        val tailBytes = (Runtime.getRuntime().maxMemory() / 8)
+            .coerceIn(2 * 1024 * 1024L, DefaultLoadControl.DEFAULT_AUDIO_BUFFER_SIZE.toLong()).toInt()
+        return DefaultLoadControl
+            .Builder()
+            .setBufferDurationsMs(aheadMs, aheadMs, 1_500, 1_500)
+            .setTargetBufferBytes(tailBytes)
+            .build()
+    }
+
+    private fun createMixTailPlayer(shift: ShiftProcessor, fx: TransitionFx? = null): ExoPlayer {
+        val tailNormalization = VolumeNormalizationAudioProcessor().also {
+            it.enabled = cachedNormalizationEnabled
+            cachedNormalizationGainMb?.let { gain -> it.setTargetGain(gain) }
+        }
+        val tailEq = CustomEqualizerAudioProcessor()
+        lastMixTailEq?.let { equalizerService.removeAudioProcessor(it) }
+        equalizerService.addAudioProcessor(tailEq)
+        lastMixTailEq = tailEq
+        return ExoPlayer
+            .Builder(this)
+            .setMediaSourceFactory(createMediaSourceFactory())
+            .setRenderersFactory(
+                createRenderersFactory(
+                    normalizationProcessor = tailNormalization,
+                    eqProcessor = tailEq,
+                    silenceProcessor = null,
+                    useAudioTrackPlaybackParams = cachedAudioTrackPlaybackParams,
+                    shiftProcessor = shift,
+                    fxProcessor = fx,
+                ),
+            )
+            .setLoadControl(mixTailLoadControl())
+            .setAudioAttributes(
+                AudioAttributes
+                    .Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                false,
+            )
+            // Same reasoning as the main player: stepped positions break tail sync checks.
+            .experimentalSetDynamicSchedulingEnabled(false)
+            .build()
+            .also {
+                it.skipSilenceEnabled = false
+                it.setOffloadEnabled(false)
+                mixSoundWatch.made(shift)
+                it.addAnalyticsListener(
+                    object : AnalyticsListener {
+                        override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) =
+                            mixSoundWatch.released(shift)
+                    },
+                )
+            }
+    }
+
+    private fun ensureMixEngine() {
+        if (mixEngine != null || !mixEngineDevEnabled || !::player.isInitialized) return
+        mixEngine = MixEngine(
+            main = player,
+            scope = scope,
+            tempo = mixTempo,
+            mixMs = {
+                if (mixEngineDevEnabled && castConnectionHandler?.isCasting?.value != true) {
+                    crossfadeDuration.toLong()
+                } else {
+                    null
+                }
+            },
+            auto = { true },
+            beatMatch = { mixBeatMatchEnabled },
+            harmonic = { from, to ->
+                if (!mixBeatMatchEnabled) {
+                    null
+                } else {
+                    val a = mixTempo.key(from)
+                    val b = mixTempo.key(to)
+                    if (a?.sure == true && b?.sure == true) MusicKey.clash(a, b) else null
+                }
+            },
+            allowed = ::mayMixBlend,
+            whyNot = { from, to ->
+                mixWhyNot(
+                    from,
+                    to,
+                    mixWhyHeld(
+                        false,
+                        castConnectionHandler?.isCasting?.value == true,
+                        listenTogetherManager.isInRoom,
+                    ),
+                )
+            },
+            scanFromPhone = { id ->
+                scope.launch {
+                    MixTempo.urgently { mixTempo.measure(id, network = false) }
+                }
+            },
+            buildTail = { shift -> createMixTailPlayer(shift) },
+            playlist = { currentPlaylistId },
+            custom = { playlistId, from, to -> mixTransitionStore.cached(playlistId, from, to) },
+            customPlayed = { playlistId, from, to -> mixTransitionStore.used(playlistId, from, to) },
+            automix = { mixDjMovesEnabled },
+            mainFx = mixTransitionFx,
+            buildFxTail = { shift, fx -> createMixTailPlayer(shift, fx) },
+            shapeOf = { id -> mixTempo.shape(id) },
+            soundApart = { shift -> mixSoundAligner.apart(shift.heard) },
+            effectiveVolume = { calculateEffectiveVolume() },
+            state = mixState,
+        ).also { it.start() }
+        Timber.tag(TAG).i("Mix engine started (dev)")
+        scope.launch { runCatching { mixTempo.preload() } }
+        currentPlaylistId?.let { mixTransitionStore.follow(it) }
+        scheduleMixScans()
+    }
+
+    private fun releaseMixEngine() {
+        mixEngine?.release()
+        mixEngine = null
+        mixScanJob?.cancel()
+        mixScanJob = null
+        Timber.tag(TAG).i(MixCounters.snapshot())
     }
 
     private fun setupAudioFocusRequest() {
@@ -2765,6 +3092,8 @@ class MusicService :
         if (!listenTogetherManager.isInRoom) {
             playbackProgressTracker.onMediaItemTransition(mediaItem, reason, currentPlaylistId)
         }
+
+        scheduleMixScans()
 
         previousEpisodeId?.let { episodeId ->
             if (previousEpisodePosition > 0) {
@@ -4207,8 +4536,11 @@ class MusicService :
     private fun createRenderersFactory(
         normalizationProcessor: VolumeNormalizationAudioProcessor,
         eqProcessor: CustomEqualizerAudioProcessor,
-        silenceProcessor: SilenceDetectorAudioProcessor,
+        silenceProcessor: SilenceDetectorAudioProcessor?,
         useAudioTrackPlaybackParams: Boolean,
+        shiftProcessor: ShiftProcessor? = null,
+        fxProcessor: TransitionFx? = null,
+        soundProbe: SoundProbe? = null,
     ) = object : DefaultRenderersFactory(this) {
         override fun buildAudioRenderers(
             context: Context,
@@ -4258,21 +4590,35 @@ class MusicService :
             context: Context,
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
-        ) = DefaultAudioSink
-            .Builder(this@MusicService)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioTrackPlaybackParams(useAudioTrackPlaybackParams)
-            .setAudioProcessorChain(
-                DefaultAudioSink.DefaultAudioProcessorChain(
-                    arrayOf(
-                        normalizationProcessor,
-                        eqProcessor,
-                        silenceProcessor,
-                    ),
-                    SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
-                    SonicAudioProcessor(),
-                ),
-            ).build()
+        ): AudioSink {
+            val builder = DefaultAudioSink
+                .Builder(this@MusicService)
+                // Custom EQ and the silence detector only accept PCM16; keep the sink there.
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(useAudioTrackPlaybackParams)
+            return if (shiftProcessor != null) {
+                // Mix tail: shift first, then the same EQ/normalization as main. No silence
+                // skipping or Sonic in the tail's chain (Prism's setAudioProcessors shape).
+                builder
+                    .setAudioProcessors(
+                        listOfNotNull<AudioProcessor>(shiftProcessor, fxProcessor, eqProcessor, normalizationProcessor)
+                            .toTypedArray(),
+                    )
+                    .build()
+            } else {
+                builder
+                    .setAudioProcessorChain(
+                        DefaultAudioSink.DefaultAudioProcessorChain(
+                            // EQ before normalization so its limiter catches EQ boosts.
+                            listOfNotNull<AudioProcessor>(soundProbe, fxProcessor, eqProcessor, normalizationProcessor, silenceProcessor)
+                                .toTypedArray(),
+                            SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
+                            SonicAudioProcessor(),
+                        ),
+                    )
+                    .build()
+            }
+        }
     }
 
     override fun onPlaybackStatsReady(
@@ -4539,6 +4885,7 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        releaseMixEngine()
 
         if (!::player.isInitialized) {
             try {
@@ -5186,6 +5533,9 @@ class MusicService :
         // Never schedule while a crossfade is already running — the new player's
         // STATE_READY would otherwise queue a nested crossfade on the incoming track.
         if (isCrossfading) return
+
+        // The Mix engine polls for blends itself; fork scheduling stays out of its way.
+        if (mixEngineDevEnabled) return
 
         val mediaCrossfadeDuration = crossfadeDuration.toLong()
         if (!crossfadeEnabled || crossfadeDuration <= 0f || player.duration == C.TIME_UNSET || player.duration <= mediaCrossfadeDuration) return

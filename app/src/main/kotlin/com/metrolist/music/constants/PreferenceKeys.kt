@@ -196,6 +196,10 @@ val PreventDuplicateTracksInQueueKey = booleanPreferencesKey("preventDuplicateTr
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")
 val CrossfadeDurationKey = floatPreferencesKey("crossfadeDurationFloat")
 val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
+val MixEngineDevKey = booleanPreferencesKey("mix_engine_dev_prism")
+val MixBeatMatchKey = booleanPreferencesKey("mix_beat_match")
+val MixDjMovesKey = booleanPreferencesKey("mix_dj_moves")
+val MixScanOnCellularKey = booleanPreferencesKey("mix_scan_on_cellular")
 
 val MaxImageCacheSizeKey = intPreferencesKey("maxImageCacheSize")
 val MaxSongCacheSizeKey = intPreferencesKey("maxSongCacheSize")

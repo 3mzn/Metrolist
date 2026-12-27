@@ -21,6 +21,8 @@ import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.metrolist.music.db.daos.MixAnalysisDao
+import com.metrolist.music.db.daos.MixTransitionDao
 import com.metrolist.music.db.daos.SpeedDialDao
 import com.metrolist.music.db.entities.AlbumArtistMap
 import com.metrolist.music.db.entities.AlbumEntity
@@ -29,6 +31,8 @@ import com.metrolist.music.db.entities.Event
 import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.MirrorSkipEntity
+import com.metrolist.music.db.entities.MixAnalysisEntity
+import com.metrolist.music.db.entities.MixTransitionEntity
 import com.metrolist.music.db.entities.PlayCountEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PlaylistSongMap
@@ -59,6 +63,12 @@ class MusicDatabase(
 ) : DatabaseDao by delegate.dao {
     val speedDialDao: SpeedDialDao
         get() = delegate.speedDialDao
+
+    val mixAnalysisDao: MixAnalysisDao
+        get() = delegate.mixAnalysisDao
+
+    val mixTransitionDao: MixTransitionDao
+        get() = delegate.mixTransitionDao
 
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper
@@ -114,13 +124,15 @@ class MusicDatabase(
         SpeedDialItem::class,
         PodcastEntity::class,
         MirrorSkipEntity::class,
+        MixAnalysisEntity::class,
+        MixTransitionEntity::class,
     ],
     views = [
         SortedSongArtistMap::class,
         SortedSongAlbumMap::class,
         PlaylistSongMapPreview::class,
     ],
-    version = 42,
+    version = 43,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 2, to = 3),
@@ -160,12 +172,15 @@ class MusicDatabase(
         AutoMigration(from = 36, to = 37),
         AutoMigration(from = 37, to = 38),
         AutoMigration(from = 39, to = 40),
+        AutoMigration(from = 42, to = 43),
     ],
 )
 @TypeConverters(Converters::class)
 abstract class InternalDatabase : RoomDatabase() {
     abstract val dao: DatabaseDao
     abstract val speedDialDao: SpeedDialDao
+    abstract val mixAnalysisDao: MixAnalysisDao
+    abstract val mixTransitionDao: MixTransitionDao
 
     companion object {
         const val DB_NAME = "song.db"

@@ -59,6 +59,10 @@ import com.metrolist.music.constants.DownloadLyricsWithDownloadsKey
 import com.metrolist.music.constants.MaxCanvasCacheSizeKey
 import com.metrolist.music.constants.MaxImageCacheSizeKey
 import com.metrolist.music.constants.MaxSongCacheSizeKey
+import com.metrolist.music.constants.MixBeatMatchKey
+import com.metrolist.music.constants.MixDjMovesKey
+import com.metrolist.music.constants.MixEngineDevKey
+import com.metrolist.music.constants.MixScanOnCellularKey
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.di.CanvasCacheEntryPoint
 import com.metrolist.music.di.SpotifyCanvasEntryPoint
@@ -155,6 +159,11 @@ fun StorageSettings(
         PartnerWidgetManager.WIDGET_UI_DEBUG_TEST_KEY,
         false,
     )
+
+    var mixEngineDev by rememberPreference(MixEngineDevKey, false)
+    var mixBeatMatch by rememberPreference(MixBeatMatchKey, false)
+    var mixDjMoves by rememberPreference(MixDjMovesKey, false)
+    var mixScanCellular by rememberPreference(MixScanOnCellularKey, false)
 
     val songSharingRepository = remember {
         EntryPointAccessors.fromApplication(
@@ -607,6 +616,58 @@ fun StorageSettings(
                                         }
                                     }
                                 },
+                            )
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.cached),
+                        title = { Text(stringResource(R.string.mix_engine_dev_title)) },
+                        description = {
+                            Text(text = stringResource(R.string.mix_engine_dev_subtitle))
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = mixEngineDev,
+                                onCheckedChange = { enabled -> mixEngineDev = enabled },
+                            )
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.cached),
+                        title = { Text(stringResource(R.string.mix_beat_match_title)) },
+                        description = {
+                            Text(text = stringResource(R.string.mix_beat_match_subtitle))
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = mixBeatMatch,
+                                onCheckedChange = { enabled -> mixBeatMatch = enabled },
+                            )
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.cached),
+                        title = { Text(stringResource(R.string.mix_dj_moves_title)) },
+                        description = {
+                            Text(text = stringResource(R.string.mix_dj_moves_subtitle))
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = mixDjMoves,
+                                onCheckedChange = { enabled -> mixDjMoves = enabled },
+                            )
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.cached),
+                        title = { Text(stringResource(R.string.mix_scan_cellular_title)) },
+                        description = {
+                            Text(text = stringResource(R.string.mix_scan_cellular_subtitle))
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = mixScanCellular,
+                                onCheckedChange = { enabled -> mixScanCellular = enabled },
                             )
                         },
                     ),

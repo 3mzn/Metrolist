@@ -6,6 +6,8 @@ import androidx.media3.common.util.UnstableApi
 import timber.log.Timber
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.pow
 
 @UnstableApi
@@ -35,8 +37,16 @@ class VolumeNormalizationAudioProcessor : AudioProcessor {
     @Volatile
     private var currentGain: GainState = GainState(0, 1.0)
 
+    // Brick-wall limiter after the gain (Prism NormalizerProcessor pattern): instant
+    // attack, ~100 ms release, -1 dBFS ceiling. Catches EQ boosts now that the custom EQ
+    // sits before this processor in the chain, without hard-clamp distortion.
+    private var limiterEnvelope = 1.0
+    private var releaseCoeff = 0.0
+    private var frameScratch = DoubleArray(0)
+
     companion object {
         private const val TAG = "VolumeNormalizationProcessor"
+        private const val LIMITER_CEILING = 0.89
         private val EMPTY_BUFFER: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
     }
 
@@ -47,6 +57,17 @@ class VolumeNormalizationAudioProcessor : AudioProcessor {
             currentGain = GainState(gainMb, linearGain)
             Timber.tag(TAG).d("Target gain set to $gainMb mB (Linear multiplier: $linearGain)")
         }
+    }
+
+    /** Gain reduction for a frame peaking at [peakNorm] (1.0 = full scale), linked across channels. */
+    private fun limitGain(peakNorm: Double): Double {
+        val target = if (peakNorm > LIMITER_CEILING) LIMITER_CEILING / peakNorm else 1.0
+        limiterEnvelope = if (target < limiterEnvelope) {
+            target
+        } else {
+            limiterEnvelope + (target - limiterEnvelope) * (1.0 - releaseCoeff)
+        }
+        return limiterEnvelope
     }
 
     override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -61,6 +82,9 @@ class VolumeNormalizationAudioProcessor : AudioProcessor {
             C.ENCODING_PCM_FLOAT -> 4
             else -> throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
+
+        releaseCoeff = if (sampleRate > 0) exp(-1.0 / (0.1 * sampleRate)) else 0.0
+        if (frameScratch.size < channelCount) frameScratch = DoubleArray(channelCount)
 
         Timber.tag(TAG).d("Configured: sampleRate=$sampleRate, channels=$channelCount, encoding=$encoding")
 
@@ -85,64 +109,73 @@ class VolumeNormalizationAudioProcessor : AudioProcessor {
 
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
-                repeat(sampleCount) {
-                    val sample = inputBuffer.getShort()
-                    val processed = if (applyGain) {
-                        (sample * gain.linearGain)
-                            .coerceIn(-32768.0, 32767.0)
-                            .toInt()
-                            .toShort()
-                    } else {
-                        sample
+                val channels = channelCount.coerceAtLeast(1)
+                repeat(sampleCount / channels) {
+                    var peak = 0.0
+                    for (ch in 0 until channels) {
+                        val gained = inputBuffer.getShort() * if (applyGain) gain.linearGain else 1.0
+                        frameScratch[ch] = gained
+                        peak = maxOf(peak, abs(gained) / 32768.0)
                     }
-                    out.putShort(processed)
+                    val gr = limitGain(peak)
+                    for (ch in 0 until channels) {
+                        out.putShort((frameScratch[ch] * gr).coerceIn(-32768.0, 32767.0).toInt().toShort())
+                    }
                 }
             }
 
             C.ENCODING_PCM_24BIT -> {
-                repeat(sampleCount) {
-                    val b0 = inputBuffer.get().toInt() and 0xFF
-                    val b1 = inputBuffer.get().toInt() and 0xFF
-                    val b2 = inputBuffer.get().toInt()
-                    val sample = (b2 shl 16) or (b1 shl 8) or b0
-
-                    val processed = if (applyGain) {
-                        (sample * gain.linearGain)
-                            .coerceIn(-8388608.0, 8388607.0)
-                            .toInt()
-                    } else {
-                        sample
+                val channels = channelCount.coerceAtLeast(1)
+                repeat(sampleCount / channels) {
+                    var peak = 0.0
+                    for (ch in 0 until channels) {
+                        val b0 = inputBuffer.get().toInt() and 0xFF
+                        val b1 = inputBuffer.get().toInt() and 0xFF
+                        val b2 = inputBuffer.get().toInt()
+                        val sample = (b2 shl 16) or (b1 shl 8) or b0
+                        val gained = sample * if (applyGain) gain.linearGain else 1.0
+                        frameScratch[ch] = gained
+                        peak = maxOf(peak, abs(gained) / 8388608.0)
                     }
-                    out.put((processed and 0xFF).toByte())
-                    out.put(((processed shr 8) and 0xFF).toByte())
-                    out.put(((processed shr 16) and 0xFF).toByte())
+                    val gr = limitGain(peak)
+                    for (ch in 0 until channels) {
+                        val processed = (frameScratch[ch] * gr).coerceIn(-8388608.0, 8388607.0).toInt()
+                        out.put((processed and 0xFF).toByte())
+                        out.put(((processed shr 8) and 0xFF).toByte())
+                        out.put(((processed shr 16) and 0xFF).toByte())
+                    }
                 }
             }
 
             C.ENCODING_PCM_32BIT -> {
-                repeat(sampleCount) {
-                    val sample = inputBuffer.getInt()
-                    val processed = if (applyGain) {
-                        (sample * gain.linearGain)
-                            .coerceIn(-2147483648.0, 2147483647.0)
-                            .toLong()
-                            .toInt()
-                    } else {
-                        sample
+                val channels = channelCount.coerceAtLeast(1)
+                repeat(sampleCount / channels) {
+                    var peak = 0.0
+                    for (ch in 0 until channels) {
+                        val gained = inputBuffer.getInt() * if (applyGain) gain.linearGain else 1.0
+                        frameScratch[ch] = gained
+                        peak = maxOf(peak, abs(gained) / 2147483648.0)
                     }
-                    out.putInt(processed)
+                    val gr = limitGain(peak)
+                    for (ch in 0 until channels) {
+                        out.putInt((frameScratch[ch] * gr).coerceIn(-2147483648.0, 2147483647.0).toLong().toInt())
+                    }
                 }
             }
 
             C.ENCODING_PCM_FLOAT -> {
-                repeat(sampleCount) {
-                    val sample = inputBuffer.getFloat()
-                    val processed = if (applyGain) {
-                        (sample * gain.linearGain.toFloat()).coerceIn(-1.0f, 1.0f)
-                    } else {
-                        sample
+                val channels = channelCount.coerceAtLeast(1)
+                repeat(sampleCount / channels) {
+                    var peak = 0.0
+                    for (ch in 0 until channels) {
+                        val gained = inputBuffer.getFloat().toDouble() * if (applyGain) gain.linearGain else 1.0
+                        frameScratch[ch] = gained
+                        peak = maxOf(peak, abs(gained))
                     }
-                    out.putFloat(processed)
+                    val gr = limitGain(peak)
+                    for (ch in 0 until channels) {
+                        out.putFloat((frameScratch[ch] * gr).toFloat().coerceIn(-1.0f, 1.0f))
+                    }
                 }
             }
         }
@@ -168,6 +201,7 @@ class VolumeNormalizationAudioProcessor : AudioProcessor {
     override fun flush() {
         outputBuffer = EMPTY_BUFFER
         inputEnded = false
+        limiterEnvelope = 1.0
     }
 
     @Deprecated("Deprecated in AudioProcessor")
