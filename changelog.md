@@ -1,3 +1,10 @@
+---v15.3.1
+- Skip silence now only cuts silence at the very start and very end of a song instead of shortening quiet pauses inside it (podcast episodes still get their pauses shortened)
+- DJ mode no longer reorders across where auto-loaded songs begin at the queue's end: your queue and the added songs are set separately, and songs you add go before the added ones
+- DJ effect moves (echo, filter) no longer turn both songs down by 1 dB
+- Fixed songs being scanned from a partly cached copy, which could make blends start too early for that song
+- Fixed shuffle order being lost when the player rebuilds (for example turning Crossfade on), and the hardware-audio setting now applies again right after turning Crossfade off
+
 ---v15.3.0
 - New DJ Mix blending engine replaces the built-in crossfade (same Crossfade switch in Player settings): songs now blend like a DJ set, beat-matched and key-flowed where possible, with curve, automatic-length, beat-matching, DJ-moves and scan-on-mobile-data settings
 - Songs ahead are analyzed (tempo, key, energy) over Wi-Fi so blends land musically, and transitions you like are saved per playlist
