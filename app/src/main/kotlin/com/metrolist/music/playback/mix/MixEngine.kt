@@ -1172,10 +1172,8 @@ class MixEngine(
             p.move != null -> MixMoves.fullScale(p.move, progress, p.pivot, curve())
             else -> curve().gains(progress)
         }
-        // Armed move effects can peak above the modelled sum (echo overlap): leave -1 dB headroom.
-        val armedScale = if (p.move != null && (mainFxArmed || tailFx != null)) 0.89f else 1f
-        main.volume = incoming * armedScale * effectiveVolume()
-        t.volume = outgoing * armedScale
+        main.volume = incoming * effectiveVolume()
+        t.volume = outgoing
         if (main.isPlaying) lastProgress = progress
         state.blend.value = BlendNow(p.fromId, p.toId, progress)
         if (p.beats && t.isPlaying) alignBeats(p, t, progress)

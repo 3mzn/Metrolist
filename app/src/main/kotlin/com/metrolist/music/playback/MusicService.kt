@@ -168,6 +168,8 @@ import com.metrolist.music.playback.mix.TransitionFx
 import com.metrolist.music.playback.mix.SoundAligner
 import com.metrolist.music.playback.mix.SoundProbe
 import com.metrolist.music.playback.mix.SoundWatch
+import com.metrolist.music.playback.mix.EdgeSilenceProcessor
+import com.metrolist.music.playback.mix.toSong
 import com.metrolist.music.playback.mix.MixPreview
 import com.metrolist.music.playback.mix.SongShape
 import com.metrolist.music.playback.mix.Tempo
@@ -201,6 +203,7 @@ import com.metrolist.music.constants.ShowLyricsKey
 import com.metrolist.music.constants.ShuffleModeKey
 import com.metrolist.music.constants.ShufflePlaylistFirstKey
 import com.metrolist.music.constants.SimilarContent
+import com.metrolist.music.constants.SkipSilenceEpisodesKey
 import com.metrolist.music.constants.SkipSilenceInstantKey
 import com.metrolist.music.constants.SkipSilenceKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
@@ -316,6 +319,21 @@ private fun MediaItem.withDjQueuedMark(): MediaItem {
 private val MediaItem.djQueuedMark: Boolean
     get() = mediaMetadata.extras?.getBoolean(DJ_QUEUED_EXTRA) == true
 
+/**
+ * Marks a song the app added by itself at the queue's end (auto load-more). DJ ordering never crosses the first such
+ * song: the listener's own queue and the added songs are ordered separately (Prism's autoplay boundary, adapted:
+ * here the mark travels with the songs, so queue edits can't stale it).
+ */
+private const val DJ_AUTOPLAY_EXTRA = "metrolist.autoplay"
+
+private fun MediaItem.withDjAutoplayMark(): MediaItem {
+    val extras = Bundle(mediaMetadata.extras ?: Bundle()).apply { putBoolean(DJ_AUTOPLAY_EXTRA, true) }
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+}
+
+private val MediaItem.djAutoplayMark: Boolean
+    get() = mediaMetadata.extras?.getBoolean(DJ_AUTOPLAY_EXTRA) == true
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -375,6 +393,7 @@ class MusicService :
     private var mixEngine: MixEngine? = null
     private val mixState = MixState()
     private val mixTransitionFx = TransitionFx()
+    private val mixEdgeSilence = EdgeSilenceProcessor()
     private val mixSoundProbe = SoundProbe()
     private val mixSoundAligner: SoundAligner by lazy { SoundAligner(mixSoundProbe.ring, scope) }
     private val mixSoundWatch: SoundWatch by lazy { SoundWatch(mixSoundProbe.ring, mixSoundAligner) }
@@ -624,6 +643,8 @@ class MusicService :
     @Volatile
     private var cachedSkipSilence = false
     @Volatile
+    private var cachedSkipSilenceEpisodes = false
+    @Volatile
     private var cachedSkipSilenceInstant = false
     @Volatile
     private var cachedAudioTrackPlaybackParams = true
@@ -855,6 +876,7 @@ class MusicService :
         if (startupPrefs!![RememberShuffleAndRepeatKey] ?: true) {
             player.shuffleModeEnabled = startupPrefs!![ShuffleModeKey] ?: false
         }
+        applySkipSilence()
 
         // Keep a connected controller so that notification works
         val sessionToken = SessionToken(this, ComponentName(this, MusicService::class.java))
@@ -1026,10 +1048,19 @@ class MusicService :
         }
 
         dataStore.data
-            .map { (it[SkipSilenceKey] ?: false) to (it[SkipSilenceInstantKey] ?: false) }
+            .map {
+                Triple(
+                    it[SkipSilenceKey] ?: false,
+                    it[SkipSilenceInstantKey] ?: false,
+                    // Episodes follow the song switch until their own is ever set (the one switch used to cover both).
+                    it[SkipSilenceEpisodesKey] ?: it[SkipSilenceKey] ?: false,
+                )
+            }
             .distinctUntilChanged()
-            .collectLatest(scope) { (skipSilence, instantSkip) ->
-                player.skipSilenceEnabled = skipSilence
+            .collectLatest(scope) { (skipSilence, instantSkip, episodesSkip) ->
+                cachedSkipSilence = skipSilence
+                cachedSkipSilenceEpisodes = episodesSkip
+                applySkipSilence()
 
                 val enableInstant = skipSilence && instantSkip
                 instantSilenceSkipEnabled.value = enableInstant
@@ -1045,6 +1076,9 @@ class MusicService :
                     silenceSkipJob?.cancel()
                 }
             }
+
+        // Joining/leaving a Listen Together room turns song trimming off/on (the others must hear the same song).
+        scope.launch { listenTogetherManager.roomState.collect { applySkipSilence() } }
 
         combine(
             currentFormat,
@@ -1489,6 +1523,20 @@ class MusicService :
         }
     }
 
+    /**
+     * Skip silence for what's playing: songs only lose the silence at their very start and end (the edge trimmer in
+     * the chain, Prism #210); podcast episodes keep Media3's skipper, which shortens pauses inside them.
+     * Neither runs in a Listen Together room (what's skipped here would put this player ahead of the others).
+     */
+    private fun applySkipSilence() {
+        if (!::player.isInitialized) return
+        val alone = !::listenTogetherManager.isInitialized || listenTogetherManager.roomState.value == null
+        mixEdgeSilence.enabled = cachedSkipSilence && alone
+        val isEpisode = player.currentMediaItem?.toSong()?.isEpisode == true
+        val on = alone && EdgeSilenceProcessor.pausesSkipped(isEpisode, cachedSkipSilenceEpisodes)
+        if (player.skipSilenceEnabled != on) player.skipSilenceEnabled = on
+    }
+
     private fun createExoPlayer(
         prefs: Preferences? = null,
     ): ExoPlayer {
@@ -1506,11 +1554,15 @@ class MusicService :
             val skipSilence = prefs[SkipSilenceKey] ?: false
             val instantSkip = prefs[SkipSilenceInstantKey] ?: false
             silenceProcessor.instantModeEnabled = skipSilence && instantSkip
+            cachedSkipSilence = skipSilence
+            cachedSkipSilenceEpisodes = prefs[SkipSilenceEpisodesKey] ?: skipSilence
+            mixEdgeSilence.enabled = skipSilence
             // With crossfade (the Mix engine) on, AudioTrack params make the tail repeat
             // the ending at hand-over (verified on device); engine players never use them.
             (prefs[AudioTrackPlaybackParamsKey] ?: true) && !(prefs[CrossfadeEnabledKey] ?: false)
         } else {
             silenceProcessor.instantModeEnabled = cachedSkipSilence && cachedSkipSilenceInstant
+            mixEdgeSilence.enabled = cachedSkipSilence
             cachedAudioTrackPlaybackParams && !crossfadeEnabled
         }
 
@@ -1518,7 +1570,7 @@ class MusicService :
             ExoPlayer
                 .Builder(this)
                 .setMediaSourceFactory(createMediaSourceFactory())
-                .setRenderersFactory(createRenderersFactory(normalizationProcessor, eqProcessor, silenceProcessor, useAudioTrackPlaybackParams, fxProcessor = mixTransitionFx, soundProbe = mixSoundProbe))
+                .setRenderersFactory(createRenderersFactory(normalizationProcessor, eqProcessor, silenceProcessor, useAudioTrackPlaybackParams, fxProcessor = mixTransitionFx, soundProbe = mixSoundProbe, edgeSilenceProcessor = mixEdgeSilence))
                 .setLoadControl(
                     // Start playback once ~750ms is buffered (media3's default is 1000ms) so first
                     // audio is audible a touch sooner. min/max/after-rebuffer match the media3 1.x
@@ -1556,12 +1608,13 @@ class MusicService :
             val offload = prefs[AudioOffload] ?: false
             val crossfade = prefs[CrossfadeEnabledKey] ?: false
             player.setOffloadEnabled(if (crossfade) false else offload)
-            player.skipSilenceEnabled = prefs[SkipSilenceKey] ?: false
+            // Media3's skipper is only switched on for podcast episodes (see applySkipSilence).
+            player.skipSilenceEnabled = false
         } else {
             // crossfadeEnabled is the live cached value (kept in sync by its collector).
             player.apply {
                 setOffloadEnabled(if (crossfadeEnabled) false else cachedAudioOffload)
-                skipSilenceEnabled = cachedSkipSilence
+                skipSilenceEnabled = false
             }
         }
         player.addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
@@ -1615,6 +1668,7 @@ class MusicService :
         // assignment they would act on the released old player (shuffle order lost).
         player = newPlayer
         _playerFlow.value = newPlayer
+        applySkipSilence()
 
         newPlayer.repeatMode = repeatMode
         newPlayer.shuffleModeEnabled = shuffleModeEnabled
@@ -1784,6 +1838,16 @@ class MusicService :
         }
     }
 
+    /**
+     * Where a DJ window starting at [base] may reach: within the listener's own queue, or within the app-added
+     * songs (auto load-more) once past them, so neither list gets the other's songs (Prism's autoplay boundary).
+     */
+    private fun djAutoplayLimit(base: Int): Int {
+        val firstAdded = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).djAutoplayMark } ?: Int.MAX_VALUE
+        val auto = firstAdded.takeIf { it > 0 } ?: Int.MAX_VALUE
+        return if (base < auto) minOf(auto, player.mediaItemCount) else player.mediaItemCount
+    }
+
     private fun resequenceSoon() {
         mixDjSoonJob?.cancel()
         mixDjSoonJob = scope.launch {
@@ -1803,7 +1867,7 @@ class MusicService :
         // and any of theirs deeper in the window (pinned to their place below).
         while (base < player.mediaItemCount && isQueued(base)) base++
         if (base < player.mediaItemCount && player.getMediaItemAt(base).mediaId == mixDjLead) base++
-        val end = minOf(player.mediaItemCount, base + djWindow)
+        val end = minOf(djAutoplayLimit(base), base + djWindow)
         if (end - base < 2) return
         val anchor = djTrackOf(player.getMediaItemAt(base - 1)) ?: return
         val items = (base until end).map { player.getMediaItemAt(it) }
@@ -1840,7 +1904,7 @@ class MusicService :
         val isQueued = djQueuedTest()
         var base = cur + 1
         while (base < player.mediaItemCount && isQueued(base)) base++
-        val end = minOf(player.mediaItemCount, base + 1 + djWindow)
+        val end = minOf(djAutoplayLimit(base), base + 1 + djWindow)
         if (end - base < 2) return
         val items = (base until end).map { player.getMediaItemAt(it) }
         val pinned = items.indices.filter { isQueued(base + it) }.toSet()
@@ -2990,7 +3054,15 @@ class MusicService :
         }
 
         djUserQueuedIds.addAll(markedItems.map { it.mediaId })
-        player.addMediaItems(markedItems)
+        // Before the app-added songs (auto load-more), not after them — unless already playing among those,
+        // where the songs go right after the playing one like Play next.
+        val firstAdded = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).djAutoplayMark }
+        val insertAt = when {
+            firstAdded == null -> player.mediaItemCount
+            firstAdded > player.currentMediaItemIndex -> firstAdded
+            else -> (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+        }
+        player.addMediaItems(insertAt, markedItems)
         if (player.shuffleModeEnabled) {
             val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
             applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
@@ -3360,6 +3432,8 @@ class MusicService :
 
         scheduleMixScans()
         djAhead()
+        // The song changed: which silence handling applies (edge trim vs Media3 skipper) follows the new song.
+        applySkipSilence()
 
         previousEpisodeId?.let { episodeId ->
             if (previousEpisodePosition > 0) {
@@ -3429,7 +3503,8 @@ class MusicService :
                             .filterVideoSongs(cachedHideVideoSongs)
                     }
                 if (player.playbackState != STATE_IDLE && mediaItems.isNotEmpty()) {
-                    player.addMediaItems(mediaItems)
+                    // Marked as app-added: DJ ordering stays within either side of them (see djAutoplayLimit).
+                    player.addMediaItems(mediaItems.map { it.withDjAutoplayMark() })
                     if (player.shuffleModeEnabled) {
                         applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, cachedShufflePlaylistFirst)
                     }
@@ -3646,7 +3721,17 @@ class MusicService :
         }
     }
 
+    override fun onTimelineChanged(
+        timeline: Timeline,
+        reason: Int,
+    ) {
+        super.onTimelineChanged(timeline, reason)
+        // The trimmer follows the queue as it is now (edits don't flush the audio processors).
+        mixEdgeSilence.timelineChanged(timeline)
+    }
+
     override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+        mixEdgeSilence.shuffle = shuffleModeEnabled
         updateNotification()
         if (shuffleModeEnabled) {
             if (player.mediaItemCount == 0) return
@@ -3672,6 +3757,7 @@ class MusicService :
     }
 
     override fun onRepeatModeChanged(repeatMode: Int) {
+        mixEdgeSilence.repeatMode = repeatMode
         updateNotification()
         scope.launch {
             safeDataStoreEdit { settings ->
@@ -4791,6 +4877,7 @@ class MusicService :
         shiftProcessor: ShiftProcessor? = null,
         fxProcessor: TransitionFx? = null,
         soundProbe: SoundProbe? = null,
+        edgeSilenceProcessor: EdgeSilenceProcessor? = null,
     ) = object : DefaultRenderersFactory(this) {
         override fun buildAudioRenderers(
             context: Context,
@@ -4856,15 +4943,24 @@ class MusicService :
                     )
                     .build()
             } else {
+                // Edge silence sits after the probe and before the effects (Prism's chain): it counts what it leaves
+                // out, and the chain adds that to Media3's own skipped count so the position stays right. Media3's
+                // skipper itself only runs for podcast episodes now (applySkipSilence).
+                // EQ before normalization so its limiter catches EQ boosts.
+                val innerChain =
+                    DefaultAudioSink.DefaultAudioProcessorChain(
+                        listOfNotNull<AudioProcessor>(soundProbe, edgeSilenceProcessor, fxProcessor, eqProcessor, normalizationProcessor, silenceProcessor)
+                            .toTypedArray(),
+                        SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
+                        SonicAudioProcessor(),
+                    )
                 builder
                     .setAudioProcessorChain(
-                        DefaultAudioSink.DefaultAudioProcessorChain(
-                            // EQ before normalization so its limiter catches EQ boosts.
-                            listOfNotNull<AudioProcessor>(soundProbe, fxProcessor, eqProcessor, normalizationProcessor, silenceProcessor)
-                                .toTypedArray(),
-                            SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
-                            SonicAudioProcessor(),
-                        ),
+                        if (edgeSilenceProcessor != null) {
+                            EdgeSilenceProcessor.Chain(edgeSilenceProcessor, innerChain)
+                        } else {
+                            innerChain
+                        },
                     )
                     .build()
             }
