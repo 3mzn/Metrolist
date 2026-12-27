@@ -74,6 +74,8 @@ class MixTempo(
     private val yieldToPlaying: () -> Unit = {},
     /** Music is playing right now (DJ mode's quick scans then go one at a time). */
     private val playing: () -> Boolean = { false },
+    /** The song's audio is all on the phone now (a local file, a download, the song cache): quick, nothing copied. */
+    private val onPhone: (id: String) -> Boolean = { false },
 ) {
     private val http = OkHttpClient()
     /** What came of saving a song whole for its scan ([saveAhead]). */
@@ -375,7 +377,7 @@ class MixTempo(
         if (done() || failedLately(id)) return cached(id)
         // The player's own copy, waited for, or what's on the phone: nothing is fetched, so nothing else's download is
         // waited for either (the waveform bar and Crossfade's ending need the playing song's scan soon).
-        if (upNext) return decoded(id, ::done, fromPlayer = true)
+        if (upNext) return if (playersCopy(id)) decoded(id, ::done, fromPlayer = true) else cached(id)
         if (!network || id.startsWith("file:") || id.startsWith("/")) return decoded(id, ::done)
         val fetch = Fetch(id, ahead)
         fetches += fetch
@@ -492,7 +494,20 @@ class MixTempo(
      * Waits until [id] is whole on the phone ([onPhone]), at most [playersCopyWaitMs]; true when it is. A newer queue or
      * song cancels the scans waiting for it ([PlaybackService.scanAhead]).
      */
-    /** Null when [audio] has none. */
+    private suspend fun playersCopy(id: String): Boolean = withContext(Dispatchers.IO) { waitForCopy(id) }
+
+    private suspend fun waitForCopy(id: String): Boolean {
+        if (onPhone(id)) return true
+        Log.i(TAG, "song scan of $id waits for the player's own copy")
+        val whole = kotlinx.coroutines.withTimeoutOrNull(playersCopyWaitMs) {
+            while (!onPhone(id)) kotlinx.coroutines.delay(PLAYERS_COPY_POLL_MS)
+            true
+        } == true
+        if (!whole) Log.i(TAG, "song scan of $id: the player's copy wasn't whole in time; not scanned this time")
+        return whole
+    }
+
+    /** Null when [audio] has none. [fromPlayer]: it's the player's own copy, waited for ([playersCopy]). */
     private fun scan(id: String, fromPlayer: Boolean, audio: (File) -> android.net.Uri?): Scan? {
         val file = File(context.cacheDir, "mix_$id.part")
         try {
@@ -689,7 +704,15 @@ class MixTempo(
             while (android.os.SystemClock.elapsedRealtime() - lastUnderrunAt < EASE_AFTER_UNDERRUN_MS && waited < MAX_EASE_MS) {
                 Thread.sleep(250); waited += 250
             }
-            // (Fork: no touch/budget pacing; scans already run serially at background priority.)
+            // And on a phone with few cores, while the listener scrolls or taps (GitHub #343: a Redmi A3 lagged
+            // scrolling playlists while the next songs were decoded beside it).
+            waited = 0
+            while (waited < MAX_TOUCH_WAIT_MS && stepsAside(slowPhone, touchDown, android.os.SystemClock.uptimeMillis() - touchedAt, urgentScans.get())) {
+                Thread.sleep(100); waited += 100
+            }
+            // And within what the processor can spare out of sight (#373: Android closed Prism for it). A song's end waiting
+            // for a scan doesn't wait for that.
+            BackgroundBudget.pace { urgentScans.get() == 0 }
         }
 
         /**
@@ -746,7 +769,10 @@ class MixTempo(
         internal fun isSlowPhone(cores: Int, mayBeSlow: Boolean, performanceMode: Boolean) = cores <= 4 || mayBeSlow || performanceMode
 
         /** [block] is a scan a song's end waits for: other scans stop stepping aside for touches until it's done. */
-        internal suspend fun <T> urgently(block: suspend () -> T): T = block()
+        internal suspend fun <T> urgently(block: suspend () -> T): T {
+            urgentScans.incrementAndGet()
+            try { return block() } finally { urgentScans.decrementAndGet() }
+        }
 
         private const val TOUCH_QUIET_MS = 2_000L
         /** A minute at most per step: a scan still finishes while someone scrolls on and on. */

@@ -184,28 +184,11 @@ object MixMoves {
         return at
     }
 
-    // Ported from MixEngine's companion (Prism) ahead of the engine itself (Phase 1b);
-    // moves back there when MixEngine lands.
-    private const val AUTO_MAX_MS = 12_000L
-    private const val AUTO_SHORT_MS = 1_500L
-    private const val AUTO_INTRO_MAX_MS = 4_000L
-    private const val AUTO_UNKNOWN_MS = 6_000L
-
-    fun autoLengthMs(ending: Tempo?, next: Tempo?): Long {
-        val fade = ending?.fadeOutMs?.takeIf { it >= 0 } ?: return AUTO_UNKNOWN_MS
-        val intro = next?.quietIntroMs?.takeIf { it >= 0 } ?: 0L
-        return when {
-            fade >= AUTO_SHORT_MS -> fade
-            intro >= AUTO_SHORT_MS -> minOf(intro, AUTO_INTRO_MAX_MS)
-            else -> AUTO_SHORT_MS
-        }.coerceIn(AUTO_SHORT_MS, AUTO_MAX_MS)
-    }
-
     /** How long [move] lasts: in the ending song's beats when it has a clear one. */
     fun lengthMs(move: Move, ending: Tempo?, next: Tempo?): Long {
         val beat = ending?.takeIf { it.steady }?.periodMs
         return when (move) {
-            Move.BLEND -> autoLengthMs(ending, next)
+            Move.BLEND -> MixEngine.autoLengthMs(ending, next)
             Move.BASS_SWAP, Move.FILTER_OUT -> if (beat == null) 8_000L else {
                 var beats = PHRASE_BEATS
                 while (beats * beat < 6_000) beats *= 2

@@ -168,8 +168,11 @@ import com.metrolist.music.playback.mix.TransitionFx
 import com.metrolist.music.playback.mix.SoundAligner
 import com.metrolist.music.playback.mix.SoundProbe
 import com.metrolist.music.playback.mix.SoundWatch
+import com.metrolist.music.playback.mix.BackgroundBudget
 import com.metrolist.music.playback.mix.EdgeSilenceProcessor
+import com.metrolist.music.playback.mix.blendsAcrossAlbum
 import com.metrolist.music.playback.mix.toSong
+import com.metrolist.music.playback.mix.videoModeId
 import com.metrolist.music.playback.mix.MixPreview
 import com.metrolist.music.playback.mix.SongShape
 import com.metrolist.music.playback.mix.Tempo
@@ -291,6 +294,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
@@ -391,6 +395,11 @@ class MusicService :
     private var crossfadeEnabled = false
 
     private var mixEngine: MixEngine? = null
+
+    /** The app screen is up (set from MainActivity): scans pace themselves by where the listener is. */
+    @Volatile
+    internal var mixAppVisible = false
+
     private val mixState = MixState()
     private val mixTransitionFx = TransitionFx()
     private val mixEdgeSilence = EdgeSilenceProcessor()
@@ -432,6 +441,7 @@ class MusicService :
             streams = mixStreams,
             local = { id, scratch -> mixLocalAudio(id, scratch) },
             playing = { ::player.isInitialized && player.isPlaying },
+            onPhone = { id -> mixCachedWhole(id) },
         )
     }
 
@@ -877,6 +887,21 @@ class MusicService :
             player.shuffleModeEnabled = startupPrefs!![ShuffleModeKey] ?: false
         }
         applySkipSilence()
+
+        // Scan pacing ([BackgroundBudget], Prism #373): how much processor scans may take depends on where the
+        // listener is — full on screen, a core's worth while music plays out of sight, then waiting.
+        BackgroundBudget.where = {
+            when {
+                mixAppVisible -> BackgroundBudget.Where.ON_SCREEN
+                player.isPlaying -> BackgroundBudget.Where.PLAYING
+                else -> BackgroundBudget.Where.AWAY
+            }
+        }
+        val mixLowRam =
+            (getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        MixTempo.slowPhone = {
+            MixTempo.isSlowPhone(Runtime.getRuntime().availableProcessors(), mixLowRam, false)
+        }
 
         // Keep a connected controller so that notification works
         val sessionToken = SessionToken(this, ComponentName(this, MusicService::class.java))
@@ -1682,6 +1707,28 @@ class MusicService :
 
     // --- Mix engine: it IS the crossfade, gated on the crossfade pref (Phase 6) ---
 
+    /** Whether [id]'s whole copy is in a cache (the cheap check [MixTempo.playersCopy] polls; callers are on IO threads). */
+    private fun mixCachedWhole(id: String): Boolean {
+        if (id.startsWith("file:") || id.startsWith("/")) return true
+        val length = runBlocking { database.song(id).first()?.format?.contentLength }
+        if (length == null || length <= 0) return false
+        for (cache in listOf(downloadCache, playerCache)) {
+            val spans = cache.getCachedSpans(id).sortedBy { it.position }
+            if (spans.isEmpty() || spans.first().position != 0L) continue
+            var expected = 0L
+            var complete = true
+            for (span in spans) {
+                if (span.position > expected) {
+                    complete = false
+                    break
+                }
+                expected = span.position + span.length
+            }
+            if (complete && expected >= length) return true
+        }
+        return false
+    }
+
     private fun mixLocalAudio(id: String, scratch: File): Uri? {
         if (id.startsWith("file:") || id.startsWith("/")) return Uri.parse(id)
         // Only a whole copy may be scanned: a partly cached song decodes fine up to where it stops,
@@ -1740,16 +1787,23 @@ class MusicService :
             val ahead = mutableListOf<String>()
             var index = player.nextMediaItemIndex
             var taken = 0
-            while (index != C.INDEX_UNSET && taken < 2) {
+            while (index != C.INDEX_UNSET && taken < 3) {
                 player.getMediaItemAt(index).mediaId.takeIf { it.isNotBlank() }?.let { ahead += it }
                 index = player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
                 taken++
             }
-            mixTempo.measure(targetId, network = false, upNext = true)
+            // The playing song's scan waits for the player's own copy to be whole ([MixTempo.playersCopy]); with this
+            // player's 50 s buffer that can take most of the song, so it runs alongside the ahead scans instead of
+            // ahead of them (decodes and fetches still serialize on their own locks).
+            val currentScan = async { mixTempo.measure(targetId, network = false, upNext = true) }
             for (id in ahead) {
                 if (!isActive || player.currentMediaItem?.mediaId != targetId) break
                 mixTempo.measure(id, network = network, ahead = true)
             }
+            if (!isActive || player.currentMediaItem?.mediaId != targetId) {
+                currentScan.cancel()
+            }
+            currentScan.await()
         }
     }
 
@@ -1934,17 +1988,18 @@ class MusicService :
     }
 
     private fun mayMixBlend(from: MediaItem, to: MediaItem): Boolean {
-        if (from.metadata?.isVideoSong == true || to.metadata?.isVideoSong == true) return false
+        val a = from.toSong()
+        val b = to.toSong()
+        // Not live streams or music videos, and not podcast episodes: talk doesn't blend (Prism mayBlend).
+        if (a?.isLive == true || b?.isLive == true) return false
+        if (from.videoModeId != null || to.videoModeId != null) return false
+        if (a?.isEpisode == true || b?.isEpisode == true) return false
         if (castConnectionHandler?.isCasting?.value == true) return false
         if (::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom) return false
         if (sleepTimer?.pauseWhenSongEnd == true) return false
-        // Same-album gapless stays gapless when the crossfade gapless setting is on (DJ sets blend across albums).
-        if (!mixDj.onNow && crossfadeGapless) {
-            val fromAlbum = from.mediaMetadata.albumTitle
-            val toAlbum = to.mediaMetadata.albumTitle
-            if (fromAlbum != null && fromAlbum == toAlbum) return false
-        }
-        return true
+        // Same-album pairs stay gapless only when the gapless setting is on (the fork's "keep albums whole" switch,
+        // [blendsAcrossAlbum] with no album-playing clause at the owner's request); off blends everywhere.
+        return blendsAcrossAlbum(a?.album?.id, b?.album?.id, albumPlaying = false, keepAlbums = crossfadeGapless, dj = mixDj.onNow)
     }
 
     private fun mixTailLoadControl(): DefaultLoadControl {

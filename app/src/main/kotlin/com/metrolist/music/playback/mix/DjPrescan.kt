@@ -47,6 +47,12 @@ class DjPrescanWorker @AssistedInject constructor(
         fun idle() = mayRun(screenOn = power?.isInteractive != false, playing = false)
         if (!idle()) return Result.retry()
         val since = LocalDateTime.now().minusDays(90)
+        // Scan pacing on a slow phone (the service sets the same where it runs; on screen here means the screen is on).
+        val lowRam =
+            (applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        MixTempo.slowPhone = {
+            MixTempo.isSlowPhone(Runtime.getRuntime().availableProcessors(), lowRam, false)
+        }
         val mixTempoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         val mixTempo = MixTempo(applicationContext, database.mixAnalysisDao, mixTempoScope, mixStreamsFor(applicationContext))
         val ids = (database.mostPlayedSongs(since, MAX_SONGS).first().map { it.id } +

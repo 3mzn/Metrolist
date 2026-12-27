@@ -39,3 +39,13 @@ fun MediaItem.toSong(): MixSong? {
 /** Prism's video-mode marker: the item's id when it is a music video, else null. */
 val MediaItem.videoModeId: String?
     get() = metadata?.takeIf { it.isVideoSong }?.id
+
+/**
+ * Whether a song may cross into the next by their albums ([from] and [to] album ids): not while an album plays through
+ * ([albumPlaying]), and with "Keep an album's songs whole" ([keepAlbums], #247) not wherever two of an album's songs
+ * meet (a playlist, shuffle, a radio). An album played as a DJ set ([dj]) is a set: it blends.
+ */
+fun blendsAcrossAlbum(from: String?, to: String?, albumPlaying: Boolean, keepAlbums: Boolean, dj: Boolean): Boolean {
+    val sameAlbum = from != null && from == to
+    return dj || !(sameAlbum && (albumPlaying || keepAlbums))
+}

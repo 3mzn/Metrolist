@@ -133,14 +133,14 @@ class MixTempoTest {
         fun edges(fade: Long, intro: Long) = Tempo(120.0, 5.0, 0, 200_000, 0, 199_500, fade, intro)
         val plain = edges(0, 0)
         // Over the ending song's own fade-out, up to 12 s.
-        assertEquals(7_000L, MixMoves.autoLengthMs(edges(7_000, 0), plain))
-        assertEquals(12_000L, MixMoves.autoLengthMs(edges(20_000, 0), plain))
+        assertEquals(7_000L, MixEngine.autoLengthMs(edges(7_000, 0), plain))
+        assertEquals(12_000L, MixEngine.autoLengthMs(edges(20_000, 0), plain))
         // An abrupt ending into a quiet intro: over the intro, at most 4 s.
-        assertEquals(3_000L, MixMoves.autoLengthMs(plain, edges(0, 3_000)))
-        assertEquals(4_000L, MixMoves.autoLengthMs(plain, edges(0, 15_000)))
+        assertEquals(3_000L, MixEngine.autoLengthMs(plain, edges(0, 3_000)))
+        assertEquals(4_000L, MixEngine.autoLengthMs(plain, edges(0, 15_000)))
         // Two hard edges: a brief touch.
-        assertEquals(1_500L, MixMoves.autoLengthMs(plain, plain))
+        assertEquals(1_500L, MixEngine.autoLengthMs(plain, plain))
         // Not scanned yet: a middling length.
-        assertEquals(6_000L, MixMoves.autoLengthMs(null, plain))
+        assertEquals(6_000L, MixEngine.autoLengthMs(null, plain))
     }
 }

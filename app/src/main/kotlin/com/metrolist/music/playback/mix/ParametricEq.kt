@@ -48,7 +48,7 @@ class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val
                 }
                 EqFilter.Type.HIGH_SHELF -> {
                     val s = 2 * sqrt(a) * alpha
-                    listOf(a * ((a + 1) + (a - 1) * cw + s), -2 * a * ((a - 1) - (a + 1) * cw), a * ((a + 1) + (a - 1) * cw - s),
+                    listOf(a * ((a + 1) + (a - 1) * cw + s), -2 * a * ((a - 1) + (a + 1) * cw), a * ((a + 1) + (a - 1) * cw - s),
                         (a + 1) - (a - 1) * cw + s, 2 * ((a - 1) - (a + 1) * cw), (a + 1) - (a - 1) * cw - s)
                 }
                 // Pass filters aren't scaled by strength (half a cut-off doesn't mean anything); at 0 they're left out.

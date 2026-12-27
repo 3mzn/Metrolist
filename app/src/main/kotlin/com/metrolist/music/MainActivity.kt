@@ -354,6 +354,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        runCatching { playerConnection?.service?.mixAppVisible = true }
+    }
+
+    override fun onPause() {
+        runCatching { playerConnection?.service?.mixAppVisible = false }
+        super.onPause()
+    }
+
+    // Every touch feeds the scan pacing (MixTempo.touched): on slow phones, background scans step aside while the
+    // listener scrolls or taps. A volatile write or two, nothing more.
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        com.metrolist.music.playback.mix.MixTempo.touched(ev.action)
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onStop() {
         // Keep the service binding, PlayerConnection and Listen Together wiring alive while
         // the Activity is backgrounded. The MusicService is a foreground service and keeps
