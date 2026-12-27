@@ -34,6 +34,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.datastore.preferences.core.Preferences
@@ -158,6 +159,7 @@ import com.metrolist.music.playback.mix.MixCounters
 import com.metrolist.music.playback.mix.MixEngine
 import com.metrolist.music.playback.mix.MixState
 import com.metrolist.music.playback.mix.MixTempo
+import com.metrolist.music.playback.mix.mixStreamsFor
 import com.metrolist.music.playback.mix.ShiftProcessor
 import com.metrolist.music.playback.mix.mixWhyHeld
 import com.metrolist.music.playback.mix.mixWhyNot
@@ -171,6 +173,13 @@ import com.metrolist.music.playback.mix.MixPreview
 import com.metrolist.music.playback.mix.SongShape
 import com.metrolist.music.playback.mix.Tempo
 import com.metrolist.music.playback.mix.Transition
+import com.metrolist.music.playback.mix.DjBlend
+import com.metrolist.music.playback.mix.DjFlow
+import com.metrolist.music.playback.mix.DjMode
+import com.metrolist.music.playback.mix.DjPrescanWorker
+import com.metrolist.music.playback.mix.DjProgress
+import com.metrolist.music.playback.mix.DjSequencer
+import com.metrolist.music.playback.mix.DjTrack
 import com.metrolist.music.playback.mix.TransitionStore
 import com.metrolist.music.constants.MediaSessionConstants.CommandAddToTargetPlaylist
 import com.metrolist.music.constants.MediaSessionConstants.CommandToggleLike
@@ -275,6 +284,8 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -369,6 +380,14 @@ class MusicService :
     @Volatile
     private var mixDjMovesEnabled = false
 
+    internal val mixDj = DjMode()
+    private var mixDjJob: Job? = null
+    private var mixDjSoonJob: Job? = null
+    private var mixDjLead: String? = null
+    private var mixDjMoving = false
+    private val mixDjFlow = DjFlow.STEADY
+    private val djWindow = 40
+
     @Volatile
     private var mixAutoLengthEnabled = true
 
@@ -392,20 +411,7 @@ class MusicService :
         TransitionStore(database.mixTransitionDao, scope)
     }
 
-    private val mixStreams = object : MixStreams {
-        override fun smallestAudio(id: String): MixStreams.AudioInfo? = runBlocking {
-            val data = YTPlayerUtils.playerResponseForPlayback(
-                videoId = id,
-                audioQuality = AudioQuality.LOW,
-                connectivityManager = connectivityManager,
-            ).getOrNull() ?: return@runBlocking null
-            MixStreams.AudioInfo(
-                url = data.streamUrl,
-                contentLength = data.format.contentLength ?: -1,
-                durationSec = data.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
-            )
-        }
-    }
+    private val mixStreams: MixStreams by lazy { mixStreamsFor(this) }
 
     private var lastMixTailEq: CustomEqualizerAudioProcessor? = null
     private var crossfadeDuration = 5000f
@@ -1113,6 +1119,9 @@ class MusicService :
             .distinctUntilChanged()
             .collectLatest(scope) { mixDjMovesEnabled = it }
 
+        scope.launch { mixDj.rescan.drop(1).collect { if (mixDj.onNow) djAhead() } }
+        scope.launch { mixDj.newSets.drop(1).collect { djNewSet() } }
+
         dataStore.data
             .map { it[MixAutoLengthKey] ?: true }
             .distinctUntilChanged()
@@ -1185,6 +1194,8 @@ class MusicService :
 
                 Timber.tag("MusicService").i("Player recreated with AudioTrackPlaybackParams: $useAudioTrackParams")
             }
+
+        DjPrescanWorker.schedule(this)
 
         // Leftover Mix scan scratch files from a killed process (Prism has no sweep; fork addition).
         cacheDir.listFiles()?.filter { it.name.startsWith("mix_") || it.name.startsWith("djq_") }?.forEach { it.delete() }
@@ -1674,13 +1685,136 @@ class MusicService :
         }
     }
 
+    internal fun setMixDj(on: Boolean) {
+        mixDj.setOn(on)
+        if (on) {
+            if (::player.isInitialized && player.shuffleModeEnabled) player.shuffleModeEnabled = false
+            djAhead()
+        } else {
+            mixDjJob?.cancel()
+            mixDjSoonJob?.cancel()
+        }
+    }
+
+    internal fun mixDjRescan(allowData: Boolean) {
+        mixDj.rescan(allowData)
+        if (mixDj.onNow) djAhead()
+    }
+
+    internal fun mixDjNewSet() = djNewSet()
+
+    private fun djTrackOf(item: MediaItem, id: String = item.mediaId): DjTrack? {
+        val tagged = item.metadata ?: return null
+        if (tagged.duration <= 0 || tagged.isEpisode || tagged.isVideoSong) return null
+        return DjTrack(id, mixTempo.key(tagged.id), mixTempo.djBpm(tagged.id), mixTempo.djLoudness(tagged.id), tagged.artists.firstOrNull()?.name)
+    }
+
+    private fun djAhead() {
+        mixDjJob?.cancel()
+        if (!mixDj.onNow) return
+        if (::player.isInitialized && player.shuffleModeEnabled) player.shuffleModeEnabled = false
+        mixDjJob = scope.launch {
+            val cellular = dataStore.data.first()[MixScanOnCellularKey] ?: false
+            val network = mixDj.dataAllowed || cellular || isUnmeteredNetwork()
+            resequence()
+            val cur = player.currentMediaItemIndex
+            if (cur < 0) return@launch
+            val ahead = (cur + 1 until minOf(player.mediaItemCount, cur + 2 + djWindow))
+                .map { player.getMediaItemAt(it) }.filter { djTrackOf(it) != null }.map { it.mediaId }
+            val ids = (ahead + listOfNotNull(player.currentMediaItem?.takeIf { djTrackOf(it) != null }?.mediaId)).distinct()
+            var looked = 0
+            var keyed = 0
+            var needNetwork = 0
+            fun publish() = mixDj.setProgress(DjProgress(looked, ids.size, keyed, needNetwork))
+            for (id in ids) if (mixTempo.keyed(id)) { looked++; keyed++ }
+            publish()
+            val started = SystemClock.elapsedRealtime()
+            coroutineScope {
+                for (id in ids.filter { !mixTempo.keyed(it) }) launch {
+                    val r = mixTempo.quickScan(id, network)
+                    looked++
+                    when (r) {
+                        MixTempo.QuickResult.KEYED -> keyed++
+                        MixTempo.QuickResult.NEEDS_NETWORK -> needNetwork++
+                        MixTempo.QuickResult.FAILED -> {}
+                    }
+                    publish()
+                    mixDj.bump()
+                    if (r == MixTempo.QuickResult.KEYED) resequenceSoon()
+                }
+            }
+            Timber.tag("MixDj").i("looked at ${ids.size} songs in ${SystemClock.elapsedRealtime() - started} ms: $keyed keyed, $needNetwork waiting for Wi-Fi")
+        }
+    }
+
+    private fun resequenceSoon() {
+        mixDjSoonJob?.cancel()
+        mixDjSoonJob = scope.launch {
+            delay(300)
+            resequence()
+        }
+    }
+
+    private fun resequence() {
+        if (!mixDj.onNow || player.shuffleModeEnabled) return
+        val cur = player.currentMediaItemIndex
+        if (cur == C.INDEX_UNSET || cur + 1 >= player.mediaItemCount) return
+        var base = cur + 2
+        if (base < player.mediaItemCount && player.getMediaItemAt(base).mediaId == mixDjLead) base++
+        val end = minOf(player.mediaItemCount, base + djWindow)
+        if (end - base < 2) return
+        val anchor = djTrackOf(player.getMediaItemAt(base - 1)) ?: return
+        val items = (base until end).map { player.getMediaItemAt(it) }
+        val tracks = items.mapIndexed { i, item -> if (mixTempo.keyed(item.mediaId)) djTrackOf(item, id = i.toString()) else null }
+        val known = tracks.filterNotNull()
+        if (known.size < 2) return
+        val set = DjSequencer.order(anchor, known, mixDjFlow)
+        Timber.tag("MixDj").d(
+            "set after ${anchor.id}: " + (listOf(anchor) + set).joinToString(" → ") { t ->
+                (t.key?.takeIf { it.sure }?.camelot ?: "?") + "/" + (t.bpm?.toInt() ?: "?")
+            } + " (+${items.size - known.size} not scanned)",
+        )
+        val ordered = set.map { it.id.toInt() }
+        val desired = ordered + items.indices.filter { tracks[it] == null }
+        if (desired == items.indices.toList()) return
+        mixDjMoving = true
+        try {
+            player.replaceMediaItems(base, end, desired.map { items[it] })
+        } finally {
+            mixDjMoving = false
+        }
+    }
+
+    private fun djNewSet() {
+        if (!mixDj.onNow || player.shuffleModeEnabled) return
+        val cur = player.currentMediaItemIndex
+        if (cur == C.INDEX_UNSET) return
+        val base = cur + 1
+        val end = minOf(player.mediaItemCount, base + 1 + djWindow)
+        if (end - base < 2) return
+        val items = (base until end).map { player.getMediaItemAt(it) }
+        val window = items.mapIndexed { i, item -> if (mixTempo.keyed(item.mediaId)) djTrackOf(item, id = i.toString()) else null }
+        val start = djTrackOf(player.getMediaItemAt(base - 1))
+        val desired = DjSequencer.newSet(start, window, mixDjFlow, java.util.Random()) ?: return
+        if (desired == items.indices.toList()) return
+        Timber.tag("MixDj").d("new set: ${items[desired.first()].mediaId} next (was ${items.first().mediaId})")
+        mixDjLead = items[desired.first()].mediaId
+        mixDjMoving = true
+        try {
+            player.replaceMediaItems(base, end, desired.map { items[it] })
+        } finally {
+            mixDjMoving = false
+        }
+        scheduleMixScans()
+    }
+
     private fun mayMixBlend(from: MediaItem, to: MediaItem): Boolean {
         if (from.metadata?.isVideoSong == true || to.metadata?.isVideoSong == true) return false
         if (castConnectionHandler?.isCasting?.value == true) return false
         if (::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom) return false
         if (sleepTimer?.pauseWhenSongEnd == true) return false
-        // Same-album gapless stays gapless when the crossfade gapless setting is on.
-        if (crossfadeGapless) {
+        // Same-album gapless stays gapless when the crossfade gapless setting is on (DJ sets blend across albums).
+        if (!mixDj.onNow && crossfadeGapless) {
             val fromAlbum = from.mediaMetadata.albumTitle
             val toAlbum = to.mediaMetadata.albumTitle
             if (fromAlbum != null && fromAlbum == toAlbum) return false
@@ -1764,10 +1898,10 @@ class MusicService :
                     null
                 }
             },
-            auto = { mixAutoLengthEnabled },
-            beatMatch = { mixBeatMatchEnabled },
+            auto = { DjBlend.automatic(mixEngineDevEnabled, mixAutoLengthEnabled, mixDj.onNow) },
+            beatMatch = { mixBeatMatchEnabled || mixDj.onNow },
             harmonic = { from, to ->
-                if (!mixBeatMatchEnabled) {
+                if (!DjBlend.keysSetLength(mixDj.onNow, DjBlend.automatic(mixEngineDevEnabled, mixAutoLengthEnabled, mixDj.onNow))) {
                     null
                 } else {
                     val a = mixTempo.key(from)
@@ -2415,6 +2549,11 @@ class MusicService :
 
         currentQueue = queue
         queueTitle = null
+        if (!restoringQueue && mixDj.onNow) {
+            mixDj.setOn(false)
+            mixDjJob?.cancel()
+            mixDjSoonJob?.cancel()
+        }
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
         if (!persistShuffleAcrossQueues && !restoringQueue) {
             player.shuffleModeEnabled = false
@@ -3151,6 +3290,7 @@ class MusicService :
         }
 
         scheduleMixScans()
+        djAhead()
 
         previousEpisodeId?.let { episodeId ->
             if (previousEpisodePosition > 0) {

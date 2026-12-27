@@ -31,6 +31,7 @@ import com.metrolist.music.extensions.getCurrentQueueIndex
 import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.playback.mix.CrossfadeCurve
+import com.metrolist.music.playback.mix.DjProgress
 import com.metrolist.music.playback.mix.MixPreview
 import com.metrolist.music.playback.mix.MusicKey
 import com.metrolist.music.playback.mix.SongShape
@@ -48,6 +49,7 @@ import com.metrolist.music.utils.reportException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -501,6 +503,24 @@ class PlayerConnection(
         val to = current.getMediaItemAt(nextIndex).metadata ?: return null
         if (from.id == to.id) return null
         return TransitionPair(playlistId, from, to)
+    }
+
+    val mixDjOn: StateFlow<Boolean>
+        get() = service.mixDj.on
+
+    val mixDjProgress: StateFlow<DjProgress?>
+        get() = service.mixDj.progress
+
+    fun setMixDj(on: Boolean) = service.setMixDj(on)
+
+    fun mixDjRescan(allowData: Boolean) = service.mixDjRescan(allowData)
+
+    fun setShuffleModeEnabled(enabled: Boolean) {
+        if (enabled && service.mixDj.onNow) {
+            service.mixDjNewSet()
+        } else {
+            player.shuffleModeEnabled = enabled
+        }
     }
 
     fun seekToPrevious() {

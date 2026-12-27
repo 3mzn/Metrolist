@@ -233,6 +233,9 @@ fun Queue(
     }
     LaunchedEffect(sleepTimerDefault) { sleepTimerValue = sleepTimerDefault }
     val sleepTimerStopAfterCurrentSong by rememberPreference(SleepTimerStopAfterCurrentSongKey, false)
+    val mixEngineOn by rememberPreference(com.metrolist.music.constants.MixEngineDevKey, false)
+    val djOn by playerConnection.mixDjOn.collectAsStateWithLifecycle()
+    val djProgress by playerConnection.mixDjProgress.collectAsStateWithLifecycle()
     val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
     val sleepTimerEnabled = remember(
         playerConnection.service.sleepTimer?.triggerTime,
@@ -334,7 +337,7 @@ fun Queue(
                     PlayerQueueButton(
                         icon = R.drawable.shuffle,
                         onClick = {
-                            playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled
+                            playerConnection.setShuffleModeEnabled(!shuffleModeEnabled)
                         },
                         isActive = shuffleModeEnabled,
                         enabled = !isListenTogetherGuest,
@@ -373,6 +376,20 @@ fun Queue(
                         isActive = repeatMode != Player.REPEAT_MODE_OFF,
                         enabled = !isListenTogetherGuest,
                         shape = repeatShape,
+                        modifier = Modifier.size(buttonSize),
+                        textButtonColor = textButtonColor,
+                        iconButtonColor = iconButtonColor,
+                        iconSize = iconSize,
+                        textBackgroundColor = TextBackgroundColor,
+                        playerBackground = playerBackground,
+                    )
+
+                    PlayerQueueButton(
+                        icon = R.drawable.graphic_eq,
+                        onClick = { playerConnection.setMixDj(!djOn) },
+                        isActive = djOn,
+                        enabled = !isListenTogetherGuest && mixEngineOn,
+                        shape = middleShape,
                         modifier = Modifier.size(buttonSize),
                         textButtonColor = textButtonColor,
                         iconButtonColor = iconButtonColor,

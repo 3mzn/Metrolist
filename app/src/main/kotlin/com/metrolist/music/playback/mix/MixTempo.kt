@@ -14,7 +14,10 @@ import android.os.SystemClock
 import android.util.Log
 import com.metrolist.music.db.daos.MixAnalysisDao
 import com.metrolist.music.db.entities.MixAnalysisEntity
+import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.utils.YTPlayerUtils
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,6 +43,24 @@ interface MixStreams {
     fun smallestAudio(id: String): AudioInfo?
 
     data class AudioInfo(val url: String, val contentLength: Long, val durationSec: Int)
+}
+
+/** Fork helper: the smallest-stream resolver for song scans (service and DJ prescan worker). */
+fun mixStreamsFor(context: Context): MixStreams = object : MixStreams {
+    override fun smallestAudio(id: String): MixStreams.AudioInfo? = runBlocking {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return@runBlocking null
+        val data = YTPlayerUtils.playerResponseForPlayback(
+            videoId = id,
+            audioQuality = AudioQuality.LOW,
+            connectivityManager = connectivity,
+        ).getOrNull() ?: return@runBlocking null
+        MixStreams.AudioInfo(
+            url = data.streamUrl,
+            contentLength = data.format.contentLength ?: -1,
+            durationSec = data.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
+        )
+    }
 }
 
 class MixTempo(

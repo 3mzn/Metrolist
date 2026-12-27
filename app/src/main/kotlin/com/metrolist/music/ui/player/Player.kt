@@ -1089,6 +1089,8 @@ fun BottomSheetPlayer(
     }
 
     val dismissedBound = QueuePeekHeight + WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+    val djOn by playerConnection.mixDjOn.collectAsStateWithLifecycle()
+    val djProgress by playerConnection.mixDjProgress.collectAsStateWithLifecycle()
 
     val queueSheetState =
         rememberBottomSheetState(
@@ -2401,6 +2403,34 @@ fun BottomSheetPlayer(
                     showInlineLyrics = !showInlineLyrics
                 },
             )
+        }
+
+        if (djOn && !isFullScreen && !queueSheetState.isExpanded) {
+            djProgress?.let { progress ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = queueSheetState.collapsedBound + 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.dj_status_line,
+                            progress.keyed,
+                            progress.all,
+                            progress.needNetwork,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (progress.needNetwork > 0) {
+                        TextButton(onClick = { playerConnection.mixDjRescan(true) }) {
+                            Text(stringResource(R.string.dj_use_mobile_data))
+                        }
+                    }
+                }
+            }
         }
     }
     } // CompositionLocalProvider

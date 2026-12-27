@@ -1205,6 +1205,8 @@
     <string name="mix_dj_moves_subtitle">Bass swaps, filter sweeps, echo-outs and cuts between songs.</string>
     <string name="mix_scan_cellular_title">Scan on mobile data</string>
     <string name="mix_scan_cellular_subtitle">Allow song analysis downloads over mobile data.</string>
+    <string name="dj_status_line">DJ set: %1$d of %2$d in key, %3$d waiting for Wi-Fi</string>
+    <string name="dj_use_mobile_data">Use mobile data</string>
     <string name="partner_widget_listening_label">Listening:</string>
     <string name="partner_widget_idle_message">It\'s quiet 🌙</string>
     <string name="partner_widget_options_subtitle">Resize on your home screen by long-pressing it.</string>
