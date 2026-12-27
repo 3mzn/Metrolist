@@ -150,6 +150,7 @@ import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.MixBeatMatchKey
 import com.metrolist.music.constants.MixAutoLengthKey
 import com.metrolist.music.constants.MixCurveKey
+import com.metrolist.music.constants.MixDjFlowKey
 import com.metrolist.music.constants.MixDjMovesKey
 import com.metrolist.music.constants.MixScanOnCellularKey
 import com.metrolist.music.playback.mix.CrossfadeCurve
@@ -378,7 +379,8 @@ class MusicService :
     private var mixDjSoonJob: Job? = null
     private var mixDjLead: String? = null
     private var mixDjMoving = false
-    private val mixDjFlow = DjFlow.STEADY
+    @Volatile
+    private var mixDjFlow = DjFlow.STEADY
     private val djWindow = 40
 
     @Volatile
@@ -1080,6 +1082,14 @@ class MusicService :
             .distinctUntilChanged()
             .collectLatest(scope) { ordinal ->
                 mixCurve = CrossfadeCurve.entries.getOrElse(ordinal) { CrossfadeCurve.EQUAL_POWER }
+            }
+
+        dataStore.data
+            .map { it[MixDjFlowKey] }
+            .distinctUntilChanged()
+            .collectLatest(scope) { name ->
+                // No immediate re-order: the new flow applies from the next song on.
+                mixDjFlow = name?.let { runCatching { DjFlow.valueOf(it) }.getOrNull() } ?: DjFlow.STEADY
             }
 
         var isFirstAudioTrackParamsEmit = true

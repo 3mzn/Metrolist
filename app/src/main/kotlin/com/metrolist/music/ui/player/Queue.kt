@@ -49,6 +49,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -102,6 +104,7 @@ import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
+import com.metrolist.music.playback.mix.DjFlow
 import com.metrolist.music.R
 import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.PlayerBackgroundStyle
@@ -236,6 +239,9 @@ fun Queue(
     val crossfadeOn by rememberPreference(com.metrolist.music.constants.CrossfadeEnabledKey, false)
     val djOn by playerConnection.mixDjOn.collectAsStateWithLifecycle()
     val djProgress by playerConnection.mixDjProgress.collectAsStateWithLifecycle()
+    val (djFlowName, onDjFlowChange) =
+        rememberPreference(com.metrolist.music.constants.MixDjFlowKey, DjFlow.STEADY.name)
+    var djFlowMenuOpen by remember { mutableStateOf(false) }
     val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
     val sleepTimerEnabled = remember(
         playerConnection.service.sleepTimer?.triggerTime,
@@ -384,19 +390,57 @@ fun Queue(
                         playerBackground = playerBackground,
                     )
 
-                    PlayerQueueButton(
-                        icon = R.drawable.graphic_eq,
-                        onClick = { playerConnection.setMixDj(!djOn) },
-                        isActive = djOn,
-                        enabled = !isListenTogetherGuest && crossfadeOn,
-                        shape = middleShape,
-                        modifier = Modifier.size(buttonSize),
-                        textButtonColor = textButtonColor,
-                        iconButtonColor = iconButtonColor,
-                        iconSize = iconSize,
-                        textBackgroundColor = TextBackgroundColor,
-                        playerBackground = playerBackground,
-                    )
+                    Box {
+                        PlayerQueueButton(
+                            icon = R.drawable.graphic_eq,
+                            onClick = { playerConnection.setMixDj(!djOn) },
+                            onLongClick = { djFlowMenuOpen = true },
+                            isActive = djOn,
+                            enabled = !isListenTogetherGuest && crossfadeOn,
+                            shape = middleShape,
+                            modifier = Modifier.size(buttonSize),
+                            textButtonColor = textButtonColor,
+                            iconButtonColor = iconButtonColor,
+                            iconSize = iconSize,
+                            textBackgroundColor = TextBackgroundColor,
+                            playerBackground = playerBackground,
+                        )
+                        DropdownMenu(
+                            expanded = djFlowMenuOpen,
+                            onDismissRequest = { djFlowMenuOpen = false },
+                        ) {
+                            val currentFlow =
+                                runCatching { DjFlow.valueOf(djFlowName) }.getOrDefault(DjFlow.STEADY)
+                            DjFlow.entries.forEach { flow ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                when (flow) {
+                                                    DjFlow.STEADY -> R.string.dj_flow_steady
+                                                    DjFlow.BUILD -> R.string.dj_flow_build_up
+                                                    DjFlow.WIND_DOWN -> R.string.dj_flow_wind_down
+                                                },
+                                            ),
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (flow == currentFlow) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.check),
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onDjFlowChange(flow.name)
+                                        djFlowMenuOpen = false
+                                        if (!djOn) playerConnection.setMixDj(true)
+                                    },
+                                )
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.weight(1f))
 
@@ -1289,6 +1333,7 @@ fun Queue(
 private fun PlayerQueueButton(
     icon: Int,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     isActive: Boolean,
     enabled: Boolean = true,
     shape: RoundedCornerShape,
@@ -1300,10 +1345,13 @@ private fun PlayerQueueButton(
     textBackgroundColor: Color,
     playerBackground: PlayerBackgroundStyle,
 ) {
+    val clipped = Modifier.clip(shape)
     val buttonModifier =
-        Modifier
-            .clip(shape)
-            .clickable(enabled = enabled, onClick = onClick)
+        if (onLongClick != null) {
+            clipped.combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+        } else {
+            clipped.clickable(enabled = enabled, onClick = onClick)
+        }
 
     val alphaFactor = if (enabled) 1f else 0.35f
 

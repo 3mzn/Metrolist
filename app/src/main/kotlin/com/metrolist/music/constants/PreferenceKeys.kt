@@ -201,6 +201,7 @@ val MixDjMovesKey = booleanPreferencesKey("mix_dj_moves")
 val MixAutoLengthKey = booleanPreferencesKey("mix_auto_length")
 val MixCurveKey = intPreferencesKey("mix_curve")
 val MixScanOnCellularKey = booleanPreferencesKey("mix_scan_on_cellular")
+val MixDjFlowKey = stringPreferencesKey("mix_dj_flow")
 
 val MaxImageCacheSizeKey = intPreferencesKey("maxImageCacheSize")
 val MaxSongCacheSizeKey = intPreferencesKey("maxSongCacheSize")
