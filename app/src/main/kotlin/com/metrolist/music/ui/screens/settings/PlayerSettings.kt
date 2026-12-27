@@ -50,7 +50,6 @@ import com.metrolist.music.constants.MixAutoLengthKey
 import com.metrolist.music.constants.MixBeatMatchKey
 import com.metrolist.music.constants.MixCurveKey
 import com.metrolist.music.constants.MixDjMovesKey
-import com.metrolist.music.constants.MixEngineDevKey
 import com.metrolist.music.constants.MixScanOnCellularKey
 import com.metrolist.music.playback.mix.CrossfadeCurve
 import com.metrolist.music.constants.AutoLoadMoreKey
@@ -118,10 +117,6 @@ fun PlayerSettings(
     val (crossfadeGapless, onCrossfadeGaplessChange) = rememberPreference(
         CrossfadeGaplessKey,
         defaultValue = true
-    )
-    val (mixEngineEnabled, onMixEngineEnabledChange) = rememberPreference(
-        MixEngineDevKey,
-        defaultValue = false
     )
     val (mixAutoLength, onMixAutoLengthChange) = rememberPreference(
         MixAutoLengthKey,
@@ -360,27 +355,6 @@ fun PlayerSettings(
                     onClick = { showAudioQualityDialog = true }
                 ))
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.graphic_eq),
-                    title = { Text(stringResource(R.string.mix_engine_dev_title)) },
-                    description = { Text(stringResource(R.string.mix_engine_dev_subtitle)) },
-                    trailingContent = {
-                        Switch(
-                            checked = mixEngineEnabled,
-                            onCheckedChange = onMixEngineEnabledChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (mixEngineEnabled) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { onMixEngineEnabledChange(!mixEngineEnabled) }
-                ))
-                add(Material3SettingsItem(
                     icon = painterResource(R.drawable.linear_scale),
                     title = { Text(stringResource(R.string.crossfade)) },
                     description = { Text(stringResource(R.string.crossfade_desc)) },
@@ -401,7 +375,7 @@ fun PlayerSettings(
                     },
                     onClick = { onCrossfadeEnabledChange(!crossfadeEnabled) }
                 ))
-                if (crossfadeEnabled || mixEngineEnabled) {
+                if (crossfadeEnabled) {
                     add(Material3SettingsItem(
                         icon = painterResource(R.drawable.timer),
                         title = { Text(stringResource(R.string.crossfade_duration)) },
@@ -438,98 +412,96 @@ fun PlayerSettings(
                         },
                         onClick = { onCrossfadeGaplessChange(!crossfadeGapless) }
                     ))
-                    if (mixEngineEnabled) {
-                        add(Material3SettingsItem(
-                            icon = painterResource(R.drawable.linear_scale),
-                            title = { Text(stringResource(R.string.how_they_cross)) },
-                            description = { Text(stringResource(mixCurve.labelRes)) },
-                            onClick = { showMixCurveDialog = true }
-                        ))
-                        add(Material3SettingsItem(
-                            icon = painterResource(R.drawable.timer),
-                            title = { Text(stringResource(R.string.mix_auto_length_title)) },
-                            description = { Text(stringResource(R.string.mix_auto_length_desc)) },
-                            trailingContent = {
-                                Switch(
-                                    checked = mixAutoLength,
-                                    onCheckedChange = onMixAutoLengthChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (mixAutoLength) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
-                                )
-                            },
-                            onClick = { onMixAutoLengthChange(!mixAutoLength) }
-                        ))
-                        add(Material3SettingsItem(
-                            icon = painterResource(R.drawable.fast_forward),
-                            title = { Text(stringResource(R.string.mix_beat_match_title)) },
-                            description = { Text(stringResource(R.string.mix_beat_match_subtitle)) },
-                            trailingContent = {
-                                Switch(
-                                    checked = mixBeatMatch,
-                                    onCheckedChange = onMixBeatMatchChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (mixBeatMatch) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
-                                )
-                            },
-                            onClick = { onMixBeatMatchChange(!mixBeatMatch) }
-                        ))
-                        add(Material3SettingsItem(
-                            icon = painterResource(R.drawable.skip_next),
-                            title = { Text(stringResource(R.string.mix_dj_moves_title)) },
-                            description = { Text(stringResource(R.string.mix_dj_moves_subtitle)) },
-                            trailingContent = {
-                                Switch(
-                                    checked = mixDjMoves,
-                                    onCheckedChange = onMixDjMovesChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (mixDjMoves) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
-                                )
-                            },
-                            onClick = { onMixDjMovesChange(!mixDjMoves) }
-                        ))
-                        add(Material3SettingsItem(
-                            icon = painterResource(R.drawable.volume_up),
-                            title = { Text(stringResource(R.string.mix_scan_cellular_title)) },
-                            description = { Text(stringResource(R.string.mix_scan_cellular_subtitle)) },
-                            trailingContent = {
-                                Switch(
-                                    checked = mixScanCellular,
-                                    onCheckedChange = onMixScanCellularChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (mixScanCellular) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
-                                )
-                            },
-                            onClick = { onMixScanCellularChange(!mixScanCellular) }
-                        ))
-                    }
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.linear_scale),
+                        title = { Text(stringResource(R.string.how_they_cross)) },
+                        description = { Text(stringResource(mixCurve.labelRes)) },
+                        onClick = { showMixCurveDialog = true }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.timer),
+                        title = { Text(stringResource(R.string.mix_auto_length_title)) },
+                        description = { Text(stringResource(R.string.mix_auto_length_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = mixAutoLength,
+                                onCheckedChange = onMixAutoLengthChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(
+                                            id = if (mixAutoLength) R.drawable.check else R.drawable.close
+                                        ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        },
+                        onClick = { onMixAutoLengthChange(!mixAutoLength) }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.fast_forward),
+                        title = { Text(stringResource(R.string.mix_beat_match_title)) },
+                        description = { Text(stringResource(R.string.mix_beat_match_subtitle)) },
+                        trailingContent = {
+                            Switch(
+                                checked = mixBeatMatch,
+                                onCheckedChange = onMixBeatMatchChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(
+                                            id = if (mixBeatMatch) R.drawable.check else R.drawable.close
+                                        ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        },
+                        onClick = { onMixBeatMatchChange(!mixBeatMatch) }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.skip_next),
+                        title = { Text(stringResource(R.string.mix_dj_moves_title)) },
+                        description = { Text(stringResource(R.string.mix_dj_moves_subtitle)) },
+                        trailingContent = {
+                            Switch(
+                                checked = mixDjMoves,
+                                onCheckedChange = onMixDjMovesChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(
+                                            id = if (mixDjMoves) R.drawable.check else R.drawable.close
+                                        ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        },
+                        onClick = { onMixDjMovesChange(!mixDjMoves) }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.volume_up),
+                        title = { Text(stringResource(R.string.mix_scan_cellular_title)) },
+                        description = { Text(stringResource(R.string.mix_scan_cellular_subtitle)) },
+                        trailingContent = {
+                            Switch(
+                                checked = mixScanCellular,
+                                onCheckedChange = onMixScanCellularChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(
+                                            id = if (mixScanCellular) R.drawable.check else R.drawable.close
+                                        ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        },
+                        onClick = { onMixScanCellularChange(!mixScanCellular) }
+                    ))
                 }
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.history),

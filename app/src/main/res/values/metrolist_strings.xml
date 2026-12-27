@@ -1138,8 +1138,6 @@
     <string name="partner_widget_options_title">Partner widget</string>
     <string name="widget_ui_debug_test_title">Widget UI debug test</string>
     <string name="widget_ui_debug_test_subtitle">Shows YOUR currently playing song in the Partner widget instead of the partner\'s. Toggle off to restore.</string>
-    <string name="mix_engine_dev_title">DJ Mix engine</string>
-    <string name="mix_engine_dev_subtitle">Blend songs with the Mix engine instead of the built-in crossfade.</string>
     <string name="mix_why_nothing_next">Nothing was up next in the queue.</string>
     <string name="mix_why_repeat_one">Repeat one is on.</string>
     <string name="mix_why_same_song">The same song was up next.</string>

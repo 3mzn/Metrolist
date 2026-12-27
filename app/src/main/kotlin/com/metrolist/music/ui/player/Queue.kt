@@ -233,7 +233,7 @@ fun Queue(
     }
     LaunchedEffect(sleepTimerDefault) { sleepTimerValue = sleepTimerDefault }
     val sleepTimerStopAfterCurrentSong by rememberPreference(SleepTimerStopAfterCurrentSongKey, false)
-    val mixEngineOn by rememberPreference(com.metrolist.music.constants.MixEngineDevKey, false)
+    val crossfadeOn by rememberPreference(com.metrolist.music.constants.CrossfadeEnabledKey, false)
     val djOn by playerConnection.mixDjOn.collectAsStateWithLifecycle()
     val djProgress by playerConnection.mixDjProgress.collectAsStateWithLifecycle()
     val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
@@ -388,7 +388,7 @@ fun Queue(
                         icon = R.drawable.graphic_eq,
                         onClick = { playerConnection.setMixDj(!djOn) },
                         isActive = djOn,
-                        enabled = !isListenTogetherGuest && mixEngineOn,
+                        enabled = !isListenTogetherGuest && crossfadeOn,
                         shape = middleShape,
                         modifier = Modifier.size(buttonSize),
                         textButtonColor = textButtonColor,
