@@ -1,3 +1,11 @@
+---v15.3.0
+- New DJ Mix blending engine replaces the built-in crossfade (same Crossfade switch in Player settings): songs now blend like a DJ set, beat-matched and key-flowed where possible, with curve, automatic-length, beat-matching, DJ-moves and scan-on-mobile-data settings
+- Songs ahead are analyzed (tempo, key, energy) over Wi-Fi so blends land musically, and transitions you like are saved per playlist
+- Transition editor: from the player ⋯ menu, edit exactly how the next song blends in — overlap, style, sound and custom in/out points
+- DJ mode: the DJ button in the player reorders the queue ahead into a blendable set (new set by tapping shuffle), with a status line above the player buttons; long-press the DJ button to pick the set's flow — Steady, Build up or Wind down
+- DJ mode leaves songs you queued yourself (Play next, Add to queue, queue drags) in place
+- Media3 upgraded to 1.11 with word-lyrics smoothness preserved
+
 ---v15.2.1
 - Fixed choppy word-by-word lyric highlighting: animations now track the live playback position every frame instead of updating 10 times a second, so Apple's word wipe runs smoothly
 - Player particles no longer animate behind open lyrics
