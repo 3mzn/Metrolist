@@ -779,6 +779,8 @@ private fun NewMiniPlayerSongInfo(
     modifier: Modifier = Modifier,
 ) {
     val error by LocalPlayerConnection.current?.error?.collectAsState() ?: remember { mutableStateOf(null) }
+    val waitingForNetwork by
+        LocalPlayerConnection.current?.waitingForNetworkConnection?.collectAsState() ?: remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier,
@@ -811,9 +813,12 @@ private fun NewMiniPlayerSongInfo(
                 }
             }
 
-            AnimatedVisibility(visible = error != null, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(visible = error != null || waitingForNetwork, enter = fadeIn(), exit = fadeOut()) {
                 Text(
-                    text = stringResource(R.string.error_playing),
+                    text =
+                        stringResource(
+                            if (waitingForNetwork) R.string.waiting_for_network else R.string.error_playing,
+                        ),
                     color = errorColor,
                     fontSize = 10.sp,
                     maxLines = 1,
@@ -1091,6 +1096,8 @@ private fun LegacyMiniMediaInfo(
     modifier: Modifier = Modifier,
 ) {
     val error by LocalPlayerConnection.current?.error?.collectAsState() ?: remember { mutableStateOf(null) }
+    val waitingForNetwork by
+        LocalPlayerConnection.current?.waitingForNetworkConnection?.collectAsState() ?: remember { mutableStateOf(false) }
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
     val context = LocalContext.current
 
@@ -1137,7 +1144,11 @@ private fun LegacyMiniMediaInfo(
                         .clip(RoundedCornerShape(ThumbnailCornerRadius)),
             )
 
-            androidx.compose.animation.AnimatedVisibility(visible = error != null, enter = fadeIn(), exit = fadeOut()) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = error != null || waitingForNetwork,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
                 Box(
                     Modifier
                         .fillMaxSize()

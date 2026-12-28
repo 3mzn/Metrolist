@@ -651,6 +651,7 @@
     <string name="copied_title">Title copied</string>
     <string name="copied_artist">Artist copied</string>
     <string name="error_playing">Playback error</string>
+    <string name="waiting_for_network">Waiting for network…</string>
     <string name="failed_to_parse_proxy">Failed to parse proxy URL</string>
 
     <!-- Playback errors -->

@@ -640,6 +640,25 @@ class MusicService :
     private var pausedDueToNetworkError = false
     private var silenceSkipJob: Job? = null
 
+    // Network-wait bookkeeping (upstream #7 gives up waiting: 2 min for a song that never
+    // started, 10 min for one that was already playing, then pauses with retry controls).
+    private var networkWaitJob: Job? = null
+    private var networkWaitStartedAtMs = 0L
+    private var networkWaitHadProgress = false
+
+    // Retry counters re-arm only after 30 s of healthy playback of the same song (upstream #7),
+    // not on the first STATE_READY — a song that plays 2 s and errors cannot loop forever.
+    private var healthyPlaybackResetJob: Job? = null
+    private var healthyPlaybackResetMediaId: String? = null
+
+    // Armed by an error handler for the next resolver fetch: from the 2nd retry on, resolve
+    // tokenless and exclude the client whose stream just failed. Read and cleared by the
+    // resolver's fresh-fetch path; untouched by normal resolution and whole-song prefetch.
+    @Volatile
+    private var streamRetryTokenless = false
+    @Volatile
+    private var streamRetryExcludeClient: String? = null
+
     // Cached preferences to avoid runBlocking DataStore reads in hot paths
     @Volatile
     private var cachedPersistentQueue = true
@@ -2310,39 +2329,95 @@ class MusicService :
         // play again until the app was killed and relaunched (which recreates the player).
         waitingForNetworkConnection.value = true
         pausedDueToNetworkError = false
+        networkWaitStartedAtMs = SystemClock.elapsedRealtime()
+        networkWaitHadProgress = runCatching { player.currentPosition > 0 }.getOrDefault(false)
 
         if (retryCount >= MAX_RETRY_COUNT) {
             Timber.tag(TAG).w("Max retry count ($MAX_RETRY_COUNT) reached, pausing until network returns")
             pausedDueToNetworkError = true
             stopOnError()
             retryCount = 0
-            // Don't schedule another backoff job â€” we're out of attempts for now â€” but stay
-            // "waiting" so the connectivity listener can still auto-resume on reconnect.
-            retryJob?.cancel()
-            return
+            // Stay "waiting" so the connectivity listener can still auto-resume on reconnect —
+            // but only until the wait limit below; after that we pause with retry controls
+            // instead of resuming unprompted much later.
         }
 
-        retryJob?.cancel()
-        retryJob =
+        networkWaitJob?.cancel()
+        networkWaitJob =
             scope.launch {
-                // Exponential backoff: 3s, 6s, 12s, 24s... max 30s
-                val delayMs = minOf(3000L * (1 shl retryCount), 30000L)
-                Timber.tag(TAG).d("Waiting ${delayMs}ms before retry attempt ${retryCount + 1}/$MAX_RETRY_COUNT")
-                delay(delayMs)
+                while (isActive && waitingForNetworkConnection.value) {
+                    val waitedMs = SystemClock.elapsedRealtime() - networkWaitStartedAtMs
+                    if (shouldGiveUpWaitingForNetwork(waitedMs, networkWaitHadProgress)) {
+                        Timber.tag(TAG).w("Stopped waiting for network after ${waitedMs}ms (hadProgress=$networkWaitHadProgress)")
+                        giveUpWaitingForNetwork()
+                        return@launch
+                    }
+                    // Exponential backoff: 3s, 6s, 12s, 24s... max 30s, clipped to the wait limit.
+                    val backoffMs = minOf(3000L * (1 shl retryCount), 30000L)
+                    val delayMs =
+                        minOf(backoffMs, networkWaitLimitMs(networkWaitHadProgress) - waitedMs).coerceAtLeast(1)
+                    Timber.tag(TAG).d("Waiting ${delayMs}ms before retry attempt ${retryCount + 1}/$MAX_RETRY_COUNT")
+                    delay(delayMs)
 
-                if (isNetworkConnected.value && waitingForNetworkConnection.value) {
-                    retryCount++
-                    triggerRetry()
+                    if (isNetworkConnected.value && waitingForNetworkConnection.value) {
+                        retryCount++
+                        triggerRetry()
+                        return@launch
+                    }
+                    // Still offline: loop keeps the backoff (and the give-up deadline) alive
+                    // instead of ending and relying solely on the connectivity listener.
                 }
-                // If still offline when the timer fires, just let the job end â€” we stay
-                // "waiting" and the connectivityObserver listener (not this job) is what
-                // will catch the eventual reconnection and call triggerRetry().
             }
     }
+
+    /** The network never came back within the wait limit: pause and leave the retry controls up. */
+    private fun giveUpWaitingForNetwork() {
+        waitingForNetworkConnection.value = false
+        pausedDueToNetworkError = false
+        retryCount = 0
+        networkWaitJob = null
+        stopOnError()
+    }
+
+    /**
+     * Re-arms the retry counters after [HEALTHY_REARM_MS] of actual playback of [mediaId]
+     * (upstream #7), instead of on the first STATE_READY. Paused/buffering time doesn't count;
+     * a track change or a new error cancels the countdown.
+     */
+    private fun scheduleHealthyPlaybackReset(mediaId: String) {
+        if (healthyPlaybackResetJob?.isActive == true && healthyPlaybackResetMediaId == mediaId) return
+        healthyPlaybackResetJob?.cancel()
+        healthyPlaybackResetMediaId = mediaId
+        healthyPlaybackResetJob =
+            scope.launch {
+                var healthyMs = 0L
+                while (isActive && healthyMs < HEALTHY_REARM_MS) {
+                    delay(1_000)
+                    if (player.currentMediaItem?.mediaId != mediaId) return@launch
+                    if (player.isPlaying) healthyMs += 1_000
+                }
+                if (!isActive || player.currentMediaItem?.mediaId != mediaId) return@launch
+                consecutivePlaybackErr = 0
+                retryCount = 0
+                resetRetryCount(mediaId)
+                Timber.tag(TAG).d("Re-armed retry counters after healthy playback of $mediaId")
+            }
+    }
+
+    private fun cancelHealthyPlaybackReset() {
+        healthyPlaybackResetJob?.cancel()
+        healthyPlaybackResetJob = null
+        healthyPlaybackResetMediaId = null
+    }
+
+    private fun isInListenTogetherRoom(): Boolean =
+        ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom
 
     private fun triggerRetry() {
         waitingForNetworkConnection.value = false
         retryJob?.cancel()
+        networkWaitJob?.cancel()
+        networkWaitJob = null
         val shouldResumePlayback = pausedDueToNetworkError
         pausedDueToNetworkError = false
 
@@ -2368,6 +2443,49 @@ class MusicService :
         }
     }
 
+    /**
+     * The error screen's Retry button: a bare prepare() would re-serve the same cached URL and
+     * cache entry that just failed. This forces the full fresh-resolve path instead — drop the
+     * URL and player-cache entry, exclude the failed client, go tokenless if this song already
+     * burned 2+ retries, and give the user explicit retry a fresh attempt budget. Same position.
+     * Called from the UI thread.
+     */
+    fun retryFromError() {
+        if (!::player.isInitialized || !playerInitialized.value) return
+        val mediaId = player.currentMediaItem?.mediaId
+        if (mediaId == null) {
+            player.prepare()
+            return
+        }
+        val failedClient = songUrlCache.clientName(mediaId)
+        val attempt = currentMediaIdRetryCount[mediaId] ?: 0
+
+        cancelHealthyPlaybackReset()
+        waitingForNetworkConnection.value = false
+        pausedDueToNetworkError = false
+        networkWaitJob?.cancel()
+        networkWaitJob = null
+        retryJob?.cancel()
+        retryJob = null
+        resetRetryCount(mediaId)
+        consecutivePlaybackErr = 0
+        retryCount = 0
+
+        performAggressiveCacheClear(mediaId)
+        if (!failedClient.isNullOrBlank()) {
+            YTPlayerUtils.markClientFailed(mediaId, failedClient)
+        }
+        streamRetryTokenless = attempt >= 2
+        streamRetryExcludeClient = if (streamRetryTokenless) failedClient else null
+
+        val index = player.currentMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        player.seekTo(index, player.currentPosition)
+        player.prepare()
+        player.playWhenReady = true
+        Timber.tag(TAG).d("Manual retry for $mediaId (attempt=$attempt, tokenless=${streamRetryTokenless})")
+    }
+
     private fun skipOnError() {
         /**
          * Auto skip to the next media item on error.
@@ -2375,7 +2493,7 @@ class MusicService :
          * To prevent a "runaway diesel engine" scenario, force the user to take action after
          * too many errors come up too quickly. Pause to show player "stopped" state
          */
-        consecutivePlaybackErr += 2
+        consecutivePlaybackErr += 1
         val nextWindowIndex = player.nextMediaItemIndex
 
         if (consecutivePlaybackErr <= MAX_CONSECUTIVE_ERR && nextWindowIndex != C.INDEX_UNSET) {
@@ -3693,6 +3811,11 @@ class MusicService :
         initialBufferRecoveryAttemptedMediaId = null
         retryJob?.cancel()
         retryJob = null
+        networkWaitJob?.cancel()
+        networkWaitJob = null
+        waitingForNetworkConnection.value = false
+        pausedDueToNetworkError = false
+        cancelHealthyPlaybackReset()
         updateInitialBufferRecovery(player.playbackState)
 
         // Social playback tracking: notify tracker of media item transition
@@ -3835,14 +3958,15 @@ class MusicService :
         }
 
         if (playbackState == Player.STATE_READY) {
-            consecutivePlaybackErr = 0
-            retryCount = 0
             waitingForNetworkConnection.value = false
+            networkWaitJob?.cancel()
+            networkWaitJob = null
             retryJob?.cancel()
 
+            // Counters re-arm only after 30s of healthy playback of this song (upstream #7),
+            // scheduled here; a flaky song that errors within that window keeps its counts.
             player.currentMediaItem?.mediaId?.let { mediaId ->
-                resetRetryCount(mediaId)
-                Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
+                scheduleHealthyPlaybackReset(mediaId)
             }
         }
 
@@ -4204,6 +4328,23 @@ class MusicService :
     private fun isRemotePlaybackError(error: PlaybackException): Boolean =
         error.errorCode == PlaybackException.ERROR_CODE_REMOTE_ERROR
 
+    /**
+     * Decoder/parser failures: the bytes being fed to the decoder are bad (corrupt cache entry
+     * or a stream that doesn't decode), so recovery drops the local entries and streams fresh
+     * instead of skipping a song that may simply have a broken cached copy.
+     */
+    private fun isDecodingError(error: PlaybackException): Boolean {
+        fun codeOf(e: PlaybackException): Int {
+            val causeCode = (e.cause as? PlaybackException)?.errorCode
+            return if (causeCode != null && causeCode != PlaybackException.ERROR_CODE_UNSPECIFIED) {
+                causeCode
+            } else {
+                e.errorCode
+            }
+        }
+        return codeOf(error) in DECODING_ERROR_CODES
+    }
+
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
 
@@ -4214,6 +4355,9 @@ class MusicService :
 
         val mediaId = player.currentMediaItem?.mediaId
         val failedStreamClient = mediaId?.let(songUrlCache::clientName)
+        // An error means playback is not healthy: any pending 30s re-arm countdown dies here
+        // and is restarted by the next STATE_READY if a retry recovers playback.
+        cancelHealthyPlaybackReset()
         Timber
             .tag(TAG)
             .w(error, "Player error occurred for $mediaId: errorCode=${error.errorCode}, message=${error.message}")
@@ -4261,6 +4405,12 @@ class MusicService :
                 return
             }
 
+            isDecodingError(error) -> {
+                Timber.tag(TAG).d("Decoding error detected (${error.errorCode}), dropping bad entries and streaming fresh")
+                handleDecodingError(mediaId, failedStreamClient)
+                return
+            }
+
             isRemotePlaybackError(error) -> {
                 Timber.tag(TAG).d("Remote playback error detected (${error.errorCode}), refreshing stream URL")
                 handleExpiredUrlError(mediaId, failedStreamClient)
@@ -4287,7 +4437,7 @@ class MusicService :
             return
         }
 
-        if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
+        if (dataStore.get(AutoSkipNextOnErrorKey, false) && !isInListenTogetherRoom()) {
             Timber.tag(TAG).d("Auto-skipping to next track due to unrecoverable error")
             skipOnError()
         } else {
@@ -4317,6 +4467,25 @@ class MusicService :
             Timber.tag(TAG).d("Cleared decryption caches for $mediaId")
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to clear decryption caches for $mediaId")
+        }
+    }
+
+    /**
+     * Drops a proven-bad download entry: the bytes are removed from the download cache and the
+     * downloaded flag is cleared (so the UI stays honest and the song can be downloaded again),
+     * letting the resolver stream it instead. Only for errors that prove the local bytes are
+     * bad (decoding / file-not-found) — never for transient network errors.
+     */
+    private fun dropDownloadCacheEntry(mediaId: String) {
+        try {
+            downloadCache.removeResource(mediaId)
+            Timber.tag(TAG).d("Cleared download cache for $mediaId")
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Failed to clear download cache for $mediaId")
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { database.updateDownloadedInfo(mediaId, false, null) }
+                .onFailure { Timber.tag(TAG).e(it, "Failed to clear downloaded flag for $mediaId") }
         }
     }
 
@@ -4512,10 +4681,14 @@ class MusicService :
         incrementRetryCount(mediaId)
 
         songUrlCache.invalidate(mediaId)
-        if (failedStreamClient == "WEB_REMIX") {
-            YTPlayerUtils.markWebRemixFailed(mediaId)
+        if (!failedStreamClient.isNullOrBlank()) {
+            YTPlayerUtils.markClientFailed(mediaId, failedStreamClient)
         }
-        Timber.tag(TAG).d("Cleared cached URL for $mediaId after $retryReason (client=$failedStreamClient)")
+        // From the 2nd retry on, resolve tokenless and exclude the client that just failed:
+        // if token-bearing streams keep being rejected, a tokenless resolve is the next lever.
+        val attempt = currentMediaIdRetryCount[mediaId] ?: 0
+        val armTokenless = attempt >= 2
+        Timber.tag(TAG).d("Cleared cached URL for $mediaId after $retryReason (client=$failedStreamClient, attempt=$attempt)")
 
         try {
             YTPlayerUtils.forceRefreshForVideo(mediaId)
@@ -4528,8 +4701,8 @@ class MusicService :
             // rate-limited refresh corrects the table, allow WEB_REMIX again on the next resolution.
             scope.launch {
                 if (CipherDeobfuscator.onStreamRejected()) {
-                    Timber.tag(TAG).d("Player config changed after stream rejection â€” restoring WEB_REMIX")
-                    YTPlayerUtils.clearWebRemixFailures()
+                    Timber.tag(TAG).d("Player config changed after stream rejection â€” restoring excluded clients")
+                    YTPlayerUtils.clearClientFailures()
                 }
             }
         }
@@ -4552,10 +4725,59 @@ class MusicService :
                 }
 
                 retryJob = null
+                streamRetryTokenless = armTokenless
+                streamRetryExcludeClient = if (armTokenless) failedStreamClient else null
                 player.seekTo(retryIndex, retryPosition)
                 player.prepare()
 
                 Timber.tag(TAG).d("Retrying playback for $mediaId after $retryReason")
+            }
+    }
+
+    /**
+     * Handles decoder/parser errors: the local bytes don't decode. Drops the download-cache
+     * entry too (the resolver checks downloads first, so a corrupt downloaded file would just
+     * be re-served), excludes the failed client, and re-prepares at the same position so the
+     * song streams fresh instead of being skipped.
+     */
+    private fun handleDecodingError(
+        mediaId: String?,
+        failedStreamClient: String?,
+    ) {
+        if (mediaId == null) {
+            handleFinalFailure()
+            return
+        }
+
+        incrementRetryCount(mediaId)
+        if (!failedStreamClient.isNullOrBlank()) {
+            YTPlayerUtils.markClientFailed(mediaId, failedStreamClient)
+        }
+        dropDownloadCacheEntry(mediaId)
+
+        val retryPosition = player.currentPosition
+        val retryIndex = player.currentMediaItemIndex
+        val retryPlayWhenReady = player.playWhenReady
+        retryJob?.cancel()
+        retryJob =
+            scope.launch {
+                performAggressiveCacheClear(mediaId)
+                delay(RETRY_DELAY_MS)
+
+                if (player.currentMediaItem?.mediaId != mediaId ||
+                    player.currentMediaItemIndex != retryIndex ||
+                    player.currentPosition != retryPosition ||
+                    player.playWhenReady != retryPlayWhenReady
+                ) {
+                    Timber.tag(TAG).d("Skipping stale decoding retry for $mediaId")
+                    return@launch
+                }
+
+                retryJob = null
+                player.seekTo(retryIndex, retryPosition)
+                player.prepare()
+
+                Timber.tag(TAG).d("Retrying playback for $mediaId after decoding error")
             }
     }
 
@@ -4576,6 +4798,9 @@ class MusicService :
         }
 
         incrementRetryCount(mediaId)
+        // The backing file is gone: if the download cache holds the (missing) entry, drop it
+        // too so the resolver streams instead of re-serving a phantom downloaded file.
+        dropDownloadCacheEntry(mediaId)
 
         retryJob?.cancel()
         retryJob =
@@ -4629,8 +4854,10 @@ class MusicService :
         val autoSkipOnError = dataStore.get(AutoSkipNextOnErrorKey, false)
         val autoplay = dataStore.get(AutoplayKey, true)
         val canAdvance = player.hasNextMediaItem()
+        // In a Listen Together room one member skipping locally desyncs the room: pause instead.
+        val inRoom = isInListenTogetherRoom()
 
-        if (autoSkipOnError || (autoplay && canAdvance)) {
+        if (!inRoom && (autoSkipOnError || (autoplay && canAdvance))) {
             Timber.tag(TAG).d("All recovery attempts exhausted, auto-skipping to next track")
             skipOnError()
         } else {
@@ -5020,6 +5247,12 @@ class MusicService :
 
             val cacheGeneration = songUrlCache.generation(mediaId)
             Timber.tag(TAG).i("FETCHING STREAM: $mediaId | quality=$audioQuality")
+            // Consume any recovery arming for this resolve (tokenless / excluded client from
+            // the error cascade or the manual retry button); normal resolution sees defaults.
+            val resolveTokenless = streamRetryTokenless
+            val resolveExcludeClient = streamRetryExcludeClient
+            streamRetryTokenless = false
+            streamRetryExcludeClient = null
             val playbackData =
                 runBlocking(Dispatchers.IO) {
                     val song = database.songEntity(mediaId)
@@ -5031,6 +5264,8 @@ class MusicService :
                             isExplicit = song?.explicit,
                             isUploaded = song?.isUploaded,
                         ),
+                        skipPoToken = resolveTokenless,
+                        excludeClient = resolveExcludeClient,
                     )
                 }.getOrElse { throwable ->
                     when (throwable) {
@@ -6136,8 +6371,30 @@ class MusicService :
         const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
         const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
-        const val MAX_CONSECUTIVE_ERR = 5
+        const val MAX_CONSECUTIVE_ERR = 3
         const val MAX_RETRY_COUNT = 10
+
+        /** How long waiting for the network may last before pausing with retry controls (upstream #7). */
+        internal fun networkWaitLimitMs(hadProgress: Boolean): Long =
+            if (hadProgress) 10 * 60_000L else 2 * 60_000L
+
+        internal fun shouldGiveUpWaitingForNetwork(waitedMs: Long, hadProgress: Boolean): Boolean =
+            waitedMs >= networkWaitLimitMs(hadProgress)
+
+        /** Healthy playback (same song, actually playing) required before retry counters re-arm. */
+        internal const val HEALTHY_REARM_MS = 30_000L
+
+        /** Error codes that prove the local bytes don't decode, so the entries get dropped and streamed fresh. */
+        internal val DECODING_ERROR_CODES =
+            setOf(
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            )
 
         private const val INITIAL_BUFFER_RECOVERY_DELAY_MS = 15_000L
         private const val INITIAL_BUFFER_RECOVERY_POSITION_MS = 5_000L

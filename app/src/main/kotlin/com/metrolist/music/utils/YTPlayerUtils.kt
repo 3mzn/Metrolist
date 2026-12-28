@@ -43,18 +43,23 @@ object YTPlayerUtils {
 
     private const val WEB_REMIX_FAILURE_TTL_MS = 5 * 60 * 1000L
 
-    // Temporarily skip WEB_REMIX after its stream is rejected so refresh can fall through without
-    // permanently pinning a video to fallback clients after a transient CDN failure.
-    private val webRemixFailures = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Temporarily skip a client after its stream for a video is rejected so refresh can fall
+    // through to another client without permanently pinning the video to fallbacks after a
+    // transient CDN failure. Keyed by (videoId, clientName); applies to any client, not just
+    // WEB_REMIX (which is where rejections were first observed).
+    private val clientFailures = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
 
-    fun markWebRemixFailed(videoId: String) {
-        webRemixFailures[videoId] = System.currentTimeMillis()
+    fun markClientFailed(videoId: String, clientName: String) {
+        clientFailures[videoId to clientName] = System.currentTimeMillis()
     }
 
-    private fun hasRecentWebRemixFailure(videoId: String): Boolean {
-        val failedAt = webRemixFailures[videoId] ?: return false
+    fun markWebRemixFailed(videoId: String) = markClientFailed(videoId, "WEB_REMIX")
+
+    internal fun hasRecentClientFailure(videoId: String, clientName: String): Boolean {
+        val key = videoId to clientName
+        val failedAt = clientFailures[key] ?: return false
         if ((System.currentTimeMillis() - failedAt) !in 0 until WEB_REMIX_FAILURE_TTL_MS) {
-            webRemixFailures.remove(videoId, failedAt)
+            clientFailures.remove(key, failedAt)
             return false
         }
         return true
@@ -62,12 +67,14 @@ object YTPlayerUtils {
 
     /**
      * Cleared when the cipher recovers (player config refreshed after a stream rejection): the
-     * prior WEB_REMIX failures were caused by the stale cipher, so let resolution try WEB_REMIX
+     * prior client failures were caused by the stale cipher, so let resolution try those clients
      * again instead of staying pinned to a lower fallback client for the rest of the process.
      */
-    fun clearWebRemixFailures() {
-        webRemixFailures.clear()
+    fun clearClientFailures() {
+        clientFailures.clear()
     }
+
+    fun clearWebRemixFailures() = clearClientFailures()
 
     // Fire-and-forget scope for the cipher config self-heal triggered when a cipher client fails
     // stream validation during resolution. Only WEB_REMIX skips HEAD validation (so its bad URL
@@ -126,6 +133,8 @@ object YTPlayerUtils {
         audioQuality: AudioQuality,
         connectivityManager: ConnectivityManager,
         contentHints: ContentHints = ContentHints(),
+        skipPoToken: Boolean = false,
+        excludeClient: String? = null,
     ): Result<PlaybackData> = runCatching {
         Timber.tag(TAG).d("=== PLAYER RESPONSE FOR PLAYBACK ===")
         Timber.tag(TAG).d("videoId: $videoId")
@@ -145,10 +154,11 @@ object YTPlayerUtils {
         val signatureTimestamp = getSignatureTimestampOrNull(videoId)
         Timber.tag(logTag).d("Signature timestamp: ${signatureTimestamp.timestamp}")
 
-        // Generate PoToken
+        // Generate PoToken (skipped entirely for the tokenless recovery retry: when YouTube keeps
+        // rejecting token-bearing streams, resolve through clients that need no token instead)
         var poToken: PoTokenResult? = null
         val sessionId = YouTube.visitorData
-        if (MAIN_CLIENT.useWebPoTokens && sessionId != null) {
+        if (!skipPoToken && MAIN_CLIENT.useWebPoTokens && sessionId != null) {
             Timber.tag(logTag).d("Generating PoToken for WEB_REMIX with sessionId")
             try {
                 poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
@@ -236,8 +246,13 @@ object YTPlayerUtils {
                 continue
             }
 
-            if (client.clientName == "WEB_REMIX" && hasRecentWebRemixFailure(videoId)) {
-                Timber.tag(logTag).d("Skipping WEB_REMIX after a rejected stream for $videoId")
+            if (hasRecentClientFailure(videoId, client.clientName)) {
+                Timber.tag(logTag).d("Skipping ${client.clientName} after a rejected stream for $videoId")
+                continue
+            }
+
+            if (excludeClient != null && (client.clientName == excludeClient || disabledClientName == excludeClient)) {
+                Timber.tag(logTag).d("Skipping $excludeClient for this recovery attempt")
                 continue
             }
 
