@@ -3,7 +3,14 @@
  * push-update.js — Build, upload, and push a Metrolist FOSS release.
  *
  * Usage:
- *   node push-update.js <signed-apk-path>
+ *   node push-update.js <signed-apk-path> [--github-url <url>]
+ *
+ *   --github-url <url>  Host the APK on GitHub Releases instead of Supabase
+ *                       Storage (e.g. while Supabase is restricted with 402).
+ *                       The FCM push carries the GitHub URL directly; the
+ *                       app's allowlist accepts githubusercontent.com hosts.
+ *                       Supabase upload and latest-foss.json update are
+ *                       skipped. Without it, the default Supabase flow runs.
  *
  * Env:
  *   SUPABASE_SERVICE_KEY  — service role key (or ~/.config/supabase-key)
@@ -13,8 +20,8 @@
  * What it does:
  *   1. Reads version info from the signed APK's build config
  *   2. Computes SHA-256 of the APK
- *   3. Uploads APK to Supabase Storage (releases/<version>/)
- *   4. Updates latest-foss.json on Supabase
+ *   3. Uploads APK to Supabase Storage (releases/<version>/) [skipped with --github-url]
+ *   4. Updates latest-foss.json on Supabase [skipped with --github-url]
  *   5. Sends FCM push to metrolist_foss_updates topic
  */
 
@@ -175,9 +182,16 @@ async function sendFcmPush(accessToken, versionName, versionCode, projectId, apk
 // ── Main ──────────────────────────────────────────────────────────────────
 
 async function main() {
-  const apkPath = process.argv[2];
+  const args = process.argv.slice(2);
+  const githubFlagIdx = args.indexOf("--github-url");
+  const githubUrl = githubFlagIdx >= 0 ? args[githubFlagIdx + 1] : null;
+  if (githubFlagIdx >= 0 && !githubUrl) {
+    console.error("--github-url requires a URL argument");
+    process.exit(1);
+  }
+  const apkPath = args.find((a) => !a.startsWith("--") && a !== githubUrl);
   if (!apkPath) {
-    console.error("Usage: node push-update.js <signed-apk-path>");
+    console.error("Usage: node push-update.js <signed-apk-path> [--github-url <url>]");
     process.exit(1);
   }
   if (!fs.existsSync(apkPath)) {
@@ -212,24 +226,30 @@ async function main() {
   const sha256 = sha256File(apkPath);
   console.log(`  SHA-256: ${sha256}`);
 
-  // Upload
-  const supabaseKey = getSupabaseKey();
-  const storagePath = `${versionCode}/app-foss-release.apk`;
-  const apkUrl = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${storagePath}`;
+  // Upload (or GitHub-hosted APK when Supabase is restricted)
+  let apkUrl;
+  if (githubUrl) {
+    apkUrl = githubUrl;
+    console.log(`\nUsing GitHub-hosted APK (skipping Supabase): ${apkUrl}`);
+  } else {
+    const supabaseKey = getSupabaseKey();
+    const storagePath = `${versionCode}/app-foss-release.apk`;
+    apkUrl = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${storagePath}`;
 
-  console.log("\nUploading APK...");
-  await supabaseUpload(supabaseKey, storagePath, apkPath, "application/vnd.android.package-archive");
+    console.log("\nUploading APK...");
+    await supabaseUpload(supabaseKey, storagePath, apkPath, "application/vnd.android.package-archive");
 
-  // Update latest-foss.json
-  const latestData = {
-    latestVersionCode: versionCode,
-    latestVersionName: versionName,
-    apkUrl,
-    apkSha256: sha256,
-    releaseNotesUrl: "",
-  };
-  console.log("Updating latest-foss.json...");
-  await supabaseUpdateJson(supabaseKey, "latest-foss.json", latestData);
+    // Update latest-foss.json
+    const latestData = {
+      latestVersionCode: versionCode,
+      latestVersionName: versionName,
+      apkUrl,
+      apkSha256: sha256,
+      releaseNotesUrl: "",
+    };
+    console.log("Updating latest-foss.json...");
+    await supabaseUpdateJson(supabaseKey, "latest-foss.json", latestData);
+  }
 
   // FCM push
   console.log("Sending FCM push...");
