@@ -58,7 +58,8 @@ constructor(
                                 .distinctBy { it.id }
                                 .filterExplicit(hideExplicit)
                                 .filterVideoSongs(hideVideoSongs),
-                            continuation = artistItemsPage.continuation,
+                            continuation = null,
+                            rawContinuation = artistItemsPage.continuation,
                         )
                 }.onFailure {
                     reportException(it)
@@ -69,7 +70,7 @@ constructor(
     fun loadMore() {
         viewModelScope.launch {
             val oldItemsPage = itemsPage.value ?: return@launch
-            val continuation = oldItemsPage.continuation ?: return@launch
+            val continuation = oldItemsPage.rawContinuation ?: return@launch
             YouTube
                 .artistItemsContinuation(continuation)
                 .onSuccess { artistItemsContinuationPage ->
@@ -83,7 +84,8 @@ constructor(
                                 .distinctBy { it.id }
                                 .filterExplicit(hideExplicit)
                                 .filterVideoSongs(hideVideoSongs),
-                            continuation = artistItemsContinuationPage.continuation,
+                            continuation = null,
+                            rawContinuation = artistItemsContinuationPage.continuation,
                         )
                     }
                 }.onFailure {

@@ -6,8 +6,11 @@
 package com.metrolist.music.models
 
 import com.metrolist.innertube.models.YTItem
+import com.metrolist.innertube.pages.SearchContinuation
 
+/** Search paging state. Artist pages store their raw token in [rawContinuation] instead. */
 data class ItemsPage(
     val items: List<YTItem>,
-    val continuation: String?,
+    val continuation: SearchContinuation?,
+    val rawContinuation: String? = null,
 )

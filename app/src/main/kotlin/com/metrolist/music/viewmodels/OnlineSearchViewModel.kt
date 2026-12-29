@@ -21,6 +21,7 @@ import com.metrolist.innertube.pages.SearchSummaryPage
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
+import com.metrolist.music.constants.PauseSearchHistoryKey
 import com.metrolist.music.models.ItemsPage
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.dataStore
@@ -43,11 +44,13 @@ constructor(
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+    private val consumedContinuationsByFilter = mutableMapOf<String, MutableSet<String>>()
 
     private suspend fun loadSummaryPage() {
         if (summaryPage == null) {
+                    val recordSearchHistory = !context.dataStore.get(PauseSearchHistoryKey, false)
                     YouTube
-                        .searchSummary(query)
+                        .searchSummary(query, recordSearchHistory = recordSearchHistory)
                         .onSuccess { page ->
                             val resolvedSummaries = page.summaries.map { summary ->
                                 summary.copy(items = YouTube.resolveArtistIds(summary.items))
@@ -90,8 +93,9 @@ constructor(
                     }
                 } else {
                     if (viewStateMap[filter.value] == null) {
+                        val recordSearchHistory = !context.dataStore.get(PauseSearchHistoryKey, false)
                         YouTube
-                            .search(query, filter)
+                            .search(query, filter, recordSearchHistory = recordSearchHistory)
                             .onSuccess { result ->
                                 val resolvedItems = YouTube.resolveArtistIds(result.items)
                                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
@@ -121,8 +125,21 @@ constructor(
         viewModelScope.launch {
             val viewState = viewStateMap[filterValue] ?: return@launch
             val continuation = viewState.continuation ?: return@launch
+            val consumed = consumedContinuationsByFilter.getOrPut(filterValue) { mutableSetOf() }
+            if (continuation.token in consumed) return@launch
+            consumed += continuation.token
+            val recordSearchHistory = !context.dataStore.get(PauseSearchHistoryKey, false)
             val searchResult =
-                YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
+                YouTube
+                    .searchContinuation(continuation, recordSearchHistory, currentFilter)
+                    .getOrNull() ?: return@launch
+            if (viewStateMap[filterValue]?.continuation != continuation) return@launch
+            val nextContinuation = searchResult.continuation
+            if (nextContinuation != null && nextContinuation.token == continuation.token) {
+                viewStateMap[filterValue] =
+                    ItemsPage(viewState.items, continuation = null)
+                return@launch
+            }
             val resolvedItems = YouTube.resolveArtistIds(searchResult.items)
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
@@ -133,7 +150,7 @@ constructor(
                 .filterYoutubeShorts(hideYoutubeShorts)
             viewStateMap[filterValue] = ItemsPage(
                 (viewState.items + newItems).distinctBy { it.id },
-                searchResult.continuation
+                nextContinuation,
             )
         }
     }

@@ -255,6 +255,19 @@ class App :
                 runCatching { YTPlayerUtils.prewarmPoToken() }
             }
 
+            YouTube.visitorPersistenceHook = { visitor ->
+                try {
+                    safeDataStoreEdit { settings ->
+                        val existing = settings[VisitorDataKey]
+                        if (existing.isNullOrBlank() || existing == "null") {
+                            settings[VisitorDataKey] = visitor
+                        }
+                    }
+                } catch (e: IOException) {
+                    Timber.e(e, "DataStore write failed for bootstrapped visitor data")
+                }
+            }
+
             observeSettingsChanges()
         }
     }
@@ -417,6 +430,7 @@ class App :
         }
 
         applicationScope.launch(Dispatchers.IO) {
+            var lastGl: String? = null
             dataStore.data
                 .map { Triple(it[ContentCountryKey], it[ContentLanguageKey], it[AppLanguageKey]) }
                 .distinctUntilChanged()
@@ -428,19 +442,30 @@ class App :
                             ?.let { Locale.forLanguageTag(it) }
                             ?: systemLocale
 
-                    YouTube.locale =
-                        YouTubeLocale(
-                            gl =
-                                contentCountry?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: systemLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: "US",
-                            hl =
-                                contentLanguage?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.toLanguageTag().takeIf { it in LanguageCodeToName }
-                                    ?: effectiveAppLocale.language.takeIf { it in LanguageCodeToName }
-                                    ?: "en",
-                        )
+                    val gl =
+                        contentCountry?.takeIf { it != SYSTEM_DEFAULT }
+                            ?: effectiveAppLocale.country.takeIf { it in CountryCodeToName }
+                            ?: systemLocale.country.takeIf { it in CountryCodeToName }
+                            ?: "US"
+                    val hl =
+                        contentLanguage?.takeIf { it != SYSTEM_DEFAULT }
+                            ?: effectiveAppLocale.toLanguageTag().takeIf { it in LanguageCodeToName }
+                            ?: effectiveAppLocale.language.takeIf { it in LanguageCodeToName }
+                            ?: "en"
+
+                    // Country change drops the previous region's visitor (upstream #6337).
+                    if (lastGl != null && lastGl != gl) {
+                        try {
+                            safeDataStoreEdit { settings -> settings.remove(VisitorDataKey) }
+                        } catch (e: IOException) {
+                            Timber.e(e, "DataStore write failed clearing visitor data")
+                        }
+                        YouTube.visitorData = null
+                    }
+                    lastGl = gl
+
+                    YouTube.locale = YouTubeLocale(gl = gl, hl = hl)
+                    YouTube.regionOverrideActive = false
                 }
         }
     }

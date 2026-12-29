@@ -17,7 +17,17 @@ import com.metrolist.innertube.utils.parseTime
 
 data class SearchResult(
     val items: List<YTItem>,
-    val continuation: String? = null,
+    val continuation: SearchContinuation? = null,
+)
+
+/**
+ * Typed search paging state. In-memory only: never serialized, persisted, or parceled.
+ * [visitorData] is carried only for catalog (anonymous) pages; authenticated pages leave it null.
+ */
+data class SearchContinuation(
+    val token: String,
+    val authenticated: Boolean,
+    val visitorData: String? = null,
 )
 
 object SearchPage {

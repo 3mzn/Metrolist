@@ -65,8 +65,13 @@ import com.metrolist.innertube.pages.PlaylistContinuationPage
 import com.metrolist.innertube.pages.PlaylistPage
 import com.metrolist.innertube.pages.PodcastPage
 import com.metrolist.innertube.pages.RelatedPage
+import com.metrolist.innertube.pages.SearchContinuation
 import com.metrolist.innertube.pages.SearchPage
 import com.metrolist.innertube.pages.SearchResult
+import com.metrolist.innertube.pages.SearchRoute
+import com.metrolist.innertube.pages.decideSearchRoute
+import com.metrolist.innertube.pages.deriveSearchContinuation
+import com.metrolist.innertubex.InnerTubeHttpException
 import com.metrolist.innertube.pages.SearchSuggestionPage
 import com.metrolist.innertube.pages.SearchSummary
 import com.metrolist.innertube.pages.SearchSummaryPage
@@ -74,11 +79,19 @@ import com.metrolist.innertubex.models.YouTubeClient.Companion.ANDROID_MUSIC
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
 import io.ktor.client.call.body
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -96,6 +109,18 @@ import kotlin.random.Random
 object YouTube {
     private val innerTube = InnerTube()
     private const val ENABLE_NEWPIPE_STREAM_INFO_EXTRACTOR = false
+    private const val ACCOUNT_FALLBACK_TIMEOUT_MS = 3_000L
+
+    /** Number of detached account history-write requests still in flight. */
+    private val pendingHistoryWrites = MutableStateFlow(0)
+
+    /** App-owned hook to persist a bootstrapped visitor; wired in Phase 4. */
+    var visitorPersistenceHook: (suspend (String) -> Unit)? = null
+
+    private data class RoutedSearch(
+        val body: SearchResponse,
+        val authenticated: Boolean,
+    )
 
     var locale: YouTubeLocale
         get() = innerTube.locale
@@ -139,9 +164,137 @@ object YouTube {
             innerTube.useLoginForBrowse = value
         }
 
+    var regionOverrideActive: Boolean
+        get() = innerTube.regionOverrideActive
+        set(value) {
+            innerTube.regionOverrideActive = value
+        }
+
+    /** Waits until every detached account history-write request has finished. */
+    suspend fun awaitPendingHistoryWrites() {
+        pendingHistoryWrites.first { it == 0 }
+    }
+
+    private suspend fun InnerTube.requestSearchHttp(
+        login: Boolean,
+        query: String,
+        filter: SearchFilter?,
+        continuation: SearchContinuation?,
+    ): HttpResponse =
+        search(
+            client = WEB_REMIX,
+            query = query.takeIf { continuation == null },
+            params = filter?.value?.takeIf { continuation == null },
+            continuation = continuation?.token,
+            setLogin = login,
+        ).also {
+            if (!it.status.isSuccess()) throw InnerTubeHttpException("search", it.status)
+        }
+
+    private suspend fun catalogSearch(
+        query: String,
+        filter: SearchFilter?,
+        continuation: SearchContinuation?,
+    ): SearchResponse {
+        val guest = innerTube.createIsolatedSession(includeAccount = false)
+        try {
+            // Unconditional: clears the parent visitor InnerTubeX copies into guests.
+            guest.visitorData = continuation?.visitorData
+            return guest.requestSearchHttp(false, query, filter, continuation).body<SearchResponse>()
+        } finally {
+            guest.close()
+        }
+    }
+
+    private fun launchHistoryWrite(
+        query: String,
+        filter: SearchFilter?,
+        continuation: SearchContinuation?,
+    ): Deferred<Result<SearchResponse>> {
+        pendingHistoryWrites.value += 1
+        return innerTube.httpClient.async(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                runCatching {
+                    innerTube
+                        .requestSearchHttp(true, query, filter, continuation)
+                        .body<SearchResponse>()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Account history-write search failed")
+                Result.failure(e)
+            } finally {
+                pendingHistoryWrites.value -= 1
+            }
+        }
+    }
+
+    private suspend fun ensureVisitorForAuthenticatedSearch(recordSearchHistory: Boolean) {
+        if (!recordSearchHistory) return
+        val session = innerTube.sessionSnapshot()
+        if (!session.visitorData.isNullOrBlank() || session.cookie.isNullOrBlank()) return
+        try {
+            val visitor =
+                innerTube.fetchFreshVisitorData(session)?.takeIf { it.isNotBlank() } ?: return
+            if (innerTube.sessionSnapshotWithVisitorData(session, visitor) == null) return
+            visitorPersistenceHook?.invoke(visitor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Visitor bootstrap before search failed")
+        }
+    }
+
+    private suspend fun requestSearch(
+        query: String,
+        recordSearchHistory: Boolean,
+        filter: SearchFilter? = null,
+        continuation: SearchContinuation? = null,
+    ): RoutedSearch {
+        val session = innerTube.sessionSnapshot()
+        val routing =
+            decideSearchRoute(filter, session.cookie.isNullOrBlank(), continuation, recordSearchHistory)
+
+        if (routing.route == SearchRoute.ACCOUNT_DIRECT) {
+            ensureVisitorForAuthenticatedSearch(recordSearchHistory)
+            val useAccount = recordSearchHistory && !session.cookie.isNullOrBlank()
+            return RoutedSearch(
+                innerTube.requestSearchHttp(recordSearchHistory, query, filter, continuation).body<SearchResponse>(),
+                useAccount,
+            )
+        }
+
+        if (routing.route == SearchRoute.MAIN_ANONYMOUS) {
+            return RoutedSearch(
+                innerTube.requestSearchHttp(false, query, filter, continuation).body<SearchResponse>(),
+                false,
+            )
+        }
+
+        val historyWrite =
+            if (routing.fireHistoryWrite) launchHistoryWrite(query, filter, continuation) else null
+        return try {
+            RoutedSearch(catalogSearch(query, filter, continuation), false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (catalogError: Exception) {
+            val fallback =
+                historyWrite?.let {
+                    withTimeoutOrNull(ACCOUNT_FALLBACK_TIMEOUT_MS) { it.await() }?.getOrNull()
+                }
+            if (fallback != null) {
+                RoutedSearch(fallback, true)
+            } else {
+                throw catalogError
+            }
+        }
+    }
+
     suspend fun searchSuggestions(query: String): Result<SearchSuggestions> =
         runCatching {
-            val response = innerTube.getSearchSuggestions(WEB_REMIX, query).body<GetSearchSuggestionsResponse>()
+            val response =
+                innerTube.getSearchSuggestions(WEB_REMIX, query, setLogin = false).body<GetSearchSuggestionsResponse>()
             SearchSuggestions(
                 queries =
                     response.contents
@@ -167,9 +320,12 @@ object YouTube {
             )
         }
 
-    suspend fun searchSummary(query: String): Result<SearchSummaryPage> =
+    suspend fun searchSummary(
+        query: String,
+        recordSearchHistory: Boolean = false,
+    ): Result<SearchSummaryPage> =
         runCatching {
-            val response = innerTube.search(WEB_REMIX, query).body<SearchResponse>()
+            val response = requestSearch(query, recordSearchHistory).body
             val allSummaries = mutableListOf<SearchSummary>()
 
             response.contents
@@ -317,9 +473,11 @@ object YouTube {
     suspend fun search(
         query: String,
         filter: SearchFilter,
+        recordSearchHistory: Boolean = false,
     ): Result<SearchResult> =
         runCatching {
-            val response = innerTube.search(WEB_REMIX, query, filter.value).body<SearchResponse>()
+            val routed = requestSearch(query, recordSearchHistory, filter)
+            val response = routed.body
             val searchItems = mutableListOf<YTItem>()
             var searchContinuation: String? = null
 
@@ -351,13 +509,32 @@ object YouTube {
 
             SearchResult(
                 items = searchItems.distinctBy { it.id },
-                continuation = searchContinuation,
+                continuation =
+                    searchContinuation?.let { token ->
+                        deriveSearchContinuation(
+                            token,
+                            routed.authenticated,
+                            response.responseContext?.visitorData,
+                            null,
+                        )
+                    },
             )
         }
 
-    suspend fun searchContinuation(continuation: String): Result<SearchResult> =
+    suspend fun searchContinuation(
+        continuation: SearchContinuation,
+        recordSearchHistory: Boolean = false,
+        filter: SearchFilter? = null,
+    ): Result<SearchResult> =
         runCatching {
-            val response = innerTube.search(WEB_REMIX, continuation = continuation).body<SearchResponse>()
+            val routed =
+                requestSearch(
+                    query = "",
+                    recordSearchHistory = recordSearchHistory,
+                    filter = filter,
+                    continuation = continuation,
+                )
+            val response = routed.body
             val items =
                 response.continuationContents
                     ?.musicShelfContinuation
@@ -375,6 +552,14 @@ object YouTube {
                             ?.musicShelfContinuation
                             ?.continuations
                             ?.getContinuation()
+                            ?.let { token ->
+                                deriveSearchContinuation(
+                                    token,
+                                    routed.authenticated,
+                                    response.responseContext?.visitorData,
+                                    continuation,
+                                )
+                            }
                     },
             )
         }

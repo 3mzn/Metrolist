@@ -2,6 +2,7 @@ package com.metrolist.innertube.models.response
 
 import com.metrolist.innertube.models.Continuation
 import com.metrolist.innertube.models.MusicResponsiveListItemRenderer
+import com.metrolist.innertube.models.ResponseContext
 import com.metrolist.innertube.models.Tabs
 import kotlinx.serialization.Serializable
 
@@ -9,6 +10,7 @@ import kotlinx.serialization.Serializable
 data class SearchResponse(
     val contents: Contents?,
     val continuationContents: ContinuationContents?,
+    val responseContext: ResponseContext? = null,
 ) {
     @Serializable
     data class Contents(

@@ -7,6 +7,7 @@ package com.metrolist.music.utils
 
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.pages.SearchContinuation
 import com.metrolist.music.sync.JsonTrack
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -139,10 +140,10 @@ class YoutubeMatcher @Inject constructor() {
     }
 
     /**
-     * Raw candidate list for one query plus its continuation token (null when the
+     * Raw candidate list for one query plus its typed continuation (null when the
      * search itself failed). Page 2 is fetched by the caller only when needed.
      */
-    private suspend fun searchSongs(query: String): Pair<List<SongItem>, String?>? =
+    private suspend fun searchSongs(query: String): Pair<List<SongItem>, SearchContinuation?>? =
         YouTube.search(query, filter = YouTube.SearchFilter.FILTER_SONG).map { page ->
             page.items.filterIsInstance<SongItem>() to page.continuation
         }.getOrNull()

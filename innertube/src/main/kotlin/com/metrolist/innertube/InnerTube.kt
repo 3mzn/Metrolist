@@ -32,15 +32,27 @@ import java.net.Proxy
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+typealias SessionSnapshot = InnerTubeX.SessionSnapshot
+
 /**
  * Compatibility facade that keeps Metrolist's parsed response models while InnerTubeX owns
  * YouTube request construction, session handling, retries, and authenticated mutations.
  */
-class InnerTube {
+class InnerTube(
+    xOverride: InnerTubeX? = null,
+    clientOverride: HttpClient? = null,
+    private val isolated: Boolean = false,
+) {
+    init {
+        require((xOverride == null) == (clientOverride == null)) {
+            "xOverride and clientOverride must be provided together"
+        }
+    }
+
     private var configuredProxy: Proxy? = null
     private var configuredProxyAuth: String? = null
-    private var httpClient = createClient()
-    private var innerTubeX = InnerTubeX(httpClient)
+    private var client = clientOverride ?: createClient()
+    private var innerTubeX = xOverride ?: InnerTubeX(client)
 
     var locale: YouTubeLocale
         get() = innerTubeX.locale
@@ -75,6 +87,7 @@ class InnerTube {
     var proxy: Proxy?
         get() = configuredProxy
         set(value) {
+            if (isolated) return
             if (configuredProxy == value) return
             configuredProxy = value
             recreateTransport()
@@ -83,6 +96,7 @@ class InnerTube {
     var proxyAuth: String?
         get() = configuredProxyAuth
         set(value) {
+            if (isolated) return
             if (configuredProxyAuth == value) return
             configuredProxyAuth = value
             if (configuredProxy != null) recreateTransport()
@@ -94,13 +108,40 @@ class InnerTube {
             innerTubeX.useLoginForBrowse = value
         }
 
+    var regionOverrideActive: Boolean
+        get() = innerTubeX.regionOverrideActive
+        set(value) {
+            innerTubeX.regionOverrideActive = value
+        }
+
+    val httpClient: HttpClient
+        get() = innerTubeX.httpClient
+
+    fun sessionSnapshot(): SessionSnapshot = innerTubeX.sessionSnapshot()
+
+    fun sessionSnapshotWithVisitorData(expected: SessionSnapshot, visitorData: String): SessionSnapshot? =
+        innerTubeX.sessionSnapshotWithVisitorData(expected, visitorData)
+
+    fun createIsolatedSession(includeAccount: Boolean): InnerTube =
+        InnerTube(
+            xOverride = innerTubeX.createIsolatedSession(includeAccount),
+            clientOverride = innerTubeX.httpClient,
+            isolated = true,
+        )
+
+    /** Closes only this instance's per-session scope; isolated sessions never close the shared client. */
+    fun close() {
+        innerTubeX.close()
+    }
+
     private fun recreateTransport() {
+        if (isolated) return
         val session = innerTubeX.sessionSnapshot()
         innerTubeX.close()
-        httpClient.close()
-        httpClient = createClient()
+        client.close()
+        client = createClient()
         innerTubeX =
-            InnerTubeX(httpClient).also { replacement ->
+            InnerTubeX(client).also { replacement ->
                 replacement.locale = session.locale
                 replacement.replaceSession(
                     cookie = session.cookie,
@@ -173,7 +214,8 @@ class InnerTube {
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
-    ) = innerTubeX.search(client, query, params, continuation)
+        setLogin: Boolean? = null,
+    ) = innerTubeX.search(client, query, params, continuation, setLogin)
 
     suspend fun player(
         client: YouTubeClient,
@@ -216,7 +258,8 @@ class InnerTube {
     suspend fun getSearchSuggestions(
         client: YouTubeClient,
         input: String,
-    ) = innerTubeX.getSearchSuggestions(client, input)
+        setLogin: Boolean = false,
+    ) = innerTubeX.getSearchSuggestions(client, input, setLogin)
 
     suspend fun getQueue(
         client: YouTubeClient,
@@ -230,6 +273,8 @@ class InnerTube {
     ) = innerTubeX.getTranscript(client, videoId)
 
     suspend fun fetchFreshVisitorData() = innerTubeX.fetchFreshVisitorData()
+
+    suspend fun fetchFreshVisitorData(session: SessionSnapshot) = innerTubeX.fetchFreshVisitorData(session)
 
     suspend fun accountMenu(client: YouTubeClient) = innerTubeX.accountMenu(client).requireSuccess("accountMenu")
 
@@ -341,7 +386,7 @@ class InnerTube {
 
     private suspend fun returnYouTubeDislike(videoId: String) =
         withRetry {
-            httpClient.get("https://returnyoutubedislikeapi.com/Votes?videoId=$videoId") {
+            client.get("https://returnyoutubedislikeapi.com/Votes?videoId=$videoId") {
                 contentType(ContentType.Application.Json)
             }
         }
