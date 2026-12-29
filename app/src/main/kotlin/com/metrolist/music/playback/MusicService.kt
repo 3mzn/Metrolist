@@ -620,6 +620,7 @@ class MusicService :
 
     @Volatile
     private var latestMediaNotification: Notification? = null
+    private var foregroundStartCleanupJob: Job? = null
 
     private var scrobbleManager: ScrobbleManager? = null
 
@@ -845,6 +846,9 @@ class MusicService :
 
         seedLoudnessCacheFromPrefs()
 
+        // An idle session with a restored queue but no current song renders as a blank "is running" card.
+        setShowNotificationForIdlePlayer(MediaSessionService.SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
+
         val defaultMediaNotificationProvider =
             DefaultMediaNotificationProvider(
                 this,
@@ -865,8 +869,9 @@ class MusicService :
                 ): MediaNotification {
                     val trackingCallback =
                         MediaNotification.Provider.Callback { notification ->
-                            latestMediaNotification = notification.notification
-                            onNotificationChangedCallback.onNotificationChanged(notification)
+                            val promoted = notification.promoteIfPlaying(mediaSession)
+                            latestMediaNotification = promoted.notification
+                            onNotificationChangedCallback.onNotificationChanged(promoted)
                         }
 
                     return defaultMediaNotificationProvider
@@ -875,7 +880,8 @@ class MusicService :
                             mediaButtonPreferences,
                             actionFactory,
                             trackingCallback,
-                        ).also { mediaNotification ->
+                        ).promoteIfPlaying(mediaSession)
+                        .also { mediaNotification ->
                             latestMediaNotification = mediaNotification.notification
                         }
                 }
@@ -918,11 +924,14 @@ class MusicService :
                     PendingIntent.getActivity(
                         this,
                         0,
-                        Intent(this, MainActivity::class.java),
+                        Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        },
                         PendingIntent.FLAG_IMMUTABLE,
                     ),
                 ).setBitmapLoader(CoilBitmapLoader(this, scope))
                 .build()
+                .also(::addSession)
         player.repeatMode = startupPrefs!![RepeatModeKey] ?: REPEAT_MODE_OFF
 
         if (startupPrefs!![RememberShuffleAndRepeatKey] ?: true) {
@@ -5493,6 +5502,11 @@ class MusicService :
                             songId = mediaItem.mediaId,
                             timestamp = LocalDateTime.now(),
                             playTime = playbackStats.totalPlayTimeMs,
+                            playTimeKnown = true,
+                            source = "LOCAL",
+                            utcOffsetMinutes =
+                                java.time.ZoneId.systemDefault().rules
+                                    .getOffset(java.time.Instant.now()).totalSeconds / 60,
                         ),
                     )
                 } catch (_: SQLException) {
@@ -5659,19 +5673,11 @@ class MusicService :
             failureMessage = "Failed to enter foreground; stopping service to avoid ANR",
         )
 
-    private fun ensureForegroundWithLatestNotificationOrStop(): Boolean =
+    private fun promotePlaybackServiceStart(notification: Notification?): Boolean =
         startForegroundSafely(
-            notification = latestMediaNotification ?: createFallbackForegroundNotification(),
-            deniedMessage = "Foreground promotion denied during notification update; stopping service",
-            failureMessage = "Failed to promote service during notification update; stopping service",
-            stopOnFailure = true,
-        )
-
-    private fun tryEnsureForegroundWithLatestNotification(): Boolean =
-        startForegroundSafely(
-            notification = latestMediaNotification ?: createFallbackForegroundNotification(),
-            deniedMessage = "Foreground promotion denied during notification update",
-            failureMessage = "Failed to promote service during notification update",
+            notification = notification ?: createFallbackForegroundNotification(),
+            deniedMessage = "Playback foreground promotion denied",
+            failureMessage = "Playback foreground promotion failed",
             stopOnFailure = false,
         )
 
@@ -5703,6 +5709,16 @@ class MusicService :
             .setContentIntent(pending)
             .setOngoing(true)
             .build()
+    }
+
+    private fun MediaNotification.promoteIfPlaying(mediaSession: MediaSession): MediaNotification {
+        if (!mediaSession.player.isPlaying) return this
+        // Now-playing integrations such as Diffuse only track media notifications marked ongoing.
+        notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            notification.extras.putBoolean(NotificationCompat.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+        }
+        return this
     }
 
     private fun startForegroundSafely(
@@ -5831,8 +5847,11 @@ class MusicService :
         session: MediaSession,
         startInForegroundRequired: Boolean,
     ) {
+        val required = startInForegroundRequired || isInListenTogetherRoom()
+        var updated = false
         try {
-            super.onUpdateNotification(session, startInForegroundRequired)
+            super.onUpdateNotification(session, required)
+            updated = true
         } catch (e: ForegroundServiceStartNotAllowedException) {
             handleForegroundServiceStartNotAllowed(e)
         } catch (e: IllegalStateException) {
@@ -5842,6 +5861,13 @@ class MusicService :
                 throw e
             }
         }
+        // Media3 can remove or detach the notification while the player is idle. A
+        // Listen Together room still needs an active foreground notification to keep keepalives alive.
+        if (updated && required && ::player.isInitialized &&
+            player.playbackState != Player.STATE_IDLE && !isPlaybackOngoing
+        ) {
+            latestMediaNotification?.let { promotePlaybackServiceStart(it) }
+        }
     }
 
     override fun onStartCommand(
@@ -5849,14 +5875,32 @@ class MusicService :
         flags: Int,
         startId: Int,
     ): Int {
-        // On Android O+, every startForegroundService() call requires
-        // Service.startForeground() to be called within a short timeout.
-        // Some OEMs (e.g. MIUI) strictly enforce this even when the
-        // service is already in the foreground, so always promote here.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!ensureForegroundWithLatestNotificationOrStop()) {
+        val foregroundStart = requiresPlaybackForegroundStart(intent)
+        // Media3 promotes synchronously before Android delivers its actionless self-start.
+        val alreadyPromoted =
+            foregroundStart && intent?.action == null && ::player.isInitialized && isPlaybackOngoing
+        if (foregroundStart && !alreadyPromoted) {
+            ensureForegroundChannelExists()
+            if (!promotePlaybackServiceStart(latestMediaNotification)) {
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
+        }
+        if (!::player.isInitialized) {
+            if (foregroundStart) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (foregroundStart) {
+            foregroundStartCleanupJob?.cancel()
+            foregroundStartCleanupJob =
+                scope.launch {
+                    delay(10_000L)
+                    // A late self-start must not restore a dismissed or empty notification.
+                    if (shouldReconcilePlaybackServiceStart(intent, player)) {
+                        triggerNotificationUpdate()
+                    }
+                }
         }
 
         when (intent?.action) {
@@ -6099,7 +6143,7 @@ class MusicService :
             Timber.tag(TAG).w("Foreground service start denied by MediaSessionService listener")
         }
 
-        if (tryEnsureForegroundWithLatestNotification()) {
+        if (latestMediaNotification?.let { promotePlaybackServiceStart(it) } == true) {
             return
         }
 
@@ -6108,7 +6152,7 @@ class MusicService :
             return
         }
 
-        if (player.isPlaying) {
+        if (player.isPlaying || isInListenTogetherRoom()) {
             Timber.tag(TAG).w("Keeping playback alive after denied foreground restart request")
             return
         }

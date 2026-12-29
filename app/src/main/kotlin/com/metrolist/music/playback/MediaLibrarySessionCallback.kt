@@ -93,7 +93,10 @@ constructor(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): MediaSession.ConnectionResult {
-        val connectionResult = super.onConnect(session, controller)
+        // The default onConnect in Media3 1.11 returns empty player commands (deprecated stub),
+        // which stops controllers from receiving timeline updates. Build on the full defaults instead.
+        val connectionResult =
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller).build()
         return MediaSession.ConnectionResult.accept(
             connectionResult.availableSessionCommands
                 .buildUpon()
