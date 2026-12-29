@@ -21,6 +21,7 @@ import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import kotlinx.coroutines.flow.map
 import com.metrolist.music.db.daos.MixAnalysisDao
 import com.metrolist.music.db.daos.MixTransitionDao
 import com.metrolist.music.db.daos.SpeedDialDao
@@ -101,6 +102,11 @@ class MusicDatabase(
         }
 
     fun close() = delegate.close()
+
+    /** Emits whenever tables the Wrapped/statistics snapshots read change (upstream historyChanges). */
+    fun historyChanges(): kotlinx.coroutines.flow.Flow<Unit> =
+        delegate.invalidationTracker.createFlow("event", "song_artist_map", "artist", "song")
+            .map { }
 }
 
 @Database(
@@ -132,7 +138,7 @@ class MusicDatabase(
         SortedSongAlbumMap::class,
         PlaylistSongMapPreview::class,
     ],
-    version = 43,
+    version = 44,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 2, to = 3),
@@ -173,6 +179,7 @@ class MusicDatabase(
         AutoMigration(from = 37, to = 38),
         AutoMigration(from = 39, to = 40),
         AutoMigration(from = 42, to = 43),
+        AutoMigration(from = 43, to = 44),
     ],
 )
 @TypeConverters(Converters::class)

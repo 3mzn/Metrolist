@@ -2267,6 +2267,64 @@ object YouTube {
         }
 
     /**
+     * Fetches the complete music history (all continuation pages) for history sync.
+     * Returns the sections plus whether pagination finished naturally (complete=false when a
+     * page request failed or a continuation token repeated), mirroring upstream's
+     * getHistoryResult contract so callers never apply a partial history as if it were whole.
+     */
+    suspend fun musicHistoryComplete(): Result<Pair<List<HistoryPage.HistorySection>, Boolean>> =
+        runCatching {
+            val sections = mutableListOf<HistoryPage.HistorySection>()
+            val seenTokens = mutableSetOf<String>()
+            var complete = true
+
+            var sectionList =
+                innerTube
+                    .browse(
+                        client = WEB_REMIX,
+                        browseId = "FEmusic_history",
+                        setLogin = true,
+                    ).body<BrowseResponse>()
+                    .contents
+                    ?.singleColumnBrowseResultsRenderer
+                    ?.tabs
+                    ?.firstOrNull()
+                    ?.tabRenderer
+                    ?.content
+                    ?.sectionListRenderer
+            sectionList?.contents?.mapNotNull {
+                it.musicShelfRenderer?.let { shelf -> HistoryPage.fromMusicShelfRenderer(shelf) }
+            }?.let(sections::addAll)
+            var token = sectionList?.continuations?.getContinuation()
+
+            while (token != null && token !in seenTokens) {
+                seenTokens += token
+                val response =
+                    runCatching {
+                        innerTube.browse(WEB_REMIX, continuation = token).body<BrowseResponse>()
+                    }.getOrElse {
+                        complete = false
+                        null
+                    } ?: break
+                val continuationContents = response.continuationContents
+                val sectionContinuation = continuationContents?.sectionListContinuation
+                val shelfContinuation = continuationContents?.musicShelfContinuation
+                sectionContinuation?.contents?.mapNotNull {
+                    it.musicShelfRenderer?.let { shelf -> HistoryPage.fromMusicShelfRenderer(shelf) }
+                }?.let(sections::addAll)
+                shelfContinuation?.let { shelf ->
+                    runCatching { HistoryPage.fromMusicShelfRenderer(shelf) }.getOrNull()?.let(sections::add)
+                }
+                token =
+                    sectionContinuation?.continuations?.getContinuation()
+                        ?: shelfContinuation?.continuations?.getContinuation()
+            }
+            if (token != null) complete = false
+
+            sections to complete
+        }
+
+    /**
      * Fetch podcast discovery/recommendations page.
      * Returns sections like "Popular shows", "Popular episodes", category sections.
      */

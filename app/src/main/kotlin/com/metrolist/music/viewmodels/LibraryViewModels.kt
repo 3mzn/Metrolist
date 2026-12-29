@@ -30,6 +30,8 @@ import com.metrolist.music.constants.ArtistSortTypeKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
+import com.metrolist.music.constants.PlaylistFilter
+import com.metrolist.music.constants.PlaylistFilterKey
 import com.metrolist.music.constants.PlaylistSortDescendingKey
 import com.metrolist.music.constants.PlaylistSortType
 import com.metrolist.music.constants.PlaylistSortTypeKey
@@ -233,6 +235,7 @@ constructor(
                     AlbumFilter.LIKED -> database.albumsLiked(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
                     AlbumFilter.LIBRARY -> database.albums(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
                     AlbumFilter.UPLOADED -> database.albumsUploaded(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
+                    AlbumFilter.DOWNLOADED -> database.albumsDownloaded(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
                 }
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -285,14 +288,21 @@ constructor(
     val allPlaylists =
         context.dataStore.data
             .map {
-                Triple(
-                    it[PlaylistSortTypeKey].toEnum(PlaylistSortType.CREATE_DATE),
-                    it[PlaylistSortDescendingKey] ?: true,
-                    it[HideYoutubeShortsKey] ?: false
+                Pair(
+                    Triple(
+                        it[PlaylistFilterKey].toEnum(PlaylistFilter.ALL),
+                        it[PlaylistSortTypeKey].toEnum(PlaylistSortType.CREATE_DATE),
+                        it[PlaylistSortDescendingKey] ?: true,
+                    ),
+                    it[HideYoutubeShortsKey] ?: false,
                 )
             }.distinctUntilChanged()
-            .flatMapLatest { (sortType, descending, hideYoutubeShorts) ->
-                database.playlists(sortType, descending).map { it.filterYoutubeShorts(hideYoutubeShorts) }
+            .flatMapLatest { (filterSort, hideYoutubeShorts) ->
+                val (filter, sortType, descending) = filterSort
+                when (filter) {
+                    PlaylistFilter.ALL -> database.playlists(sortType, descending)
+                    PlaylistFilter.DOWNLOADED -> database.playlistsDownloaded(sortType, descending)
+                }.map { it.filterYoutubeShorts(hideYoutubeShorts) }
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun sync() {

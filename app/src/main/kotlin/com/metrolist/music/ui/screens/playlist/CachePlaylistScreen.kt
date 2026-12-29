@@ -84,6 +84,9 @@ import com.metrolist.music.constants.SongSortDescendingKey
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.db.sortSongsByLastPlayedAlwaysLast
+import com.metrolist.music.db.sortSongsByPlayCountAlwaysLast
+import com.metrolist.music.db.sortSongsByPlayTimeAlwaysLast
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
@@ -117,6 +120,7 @@ fun CachePlaylistScreen(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val cachedSongs by viewModel.cachedSongs.collectAsStateWithLifecycle()
+    val songPlayStatsById by viewModel.songPlayStatsById.collectAsStateWithLifecycle()
 
     val (sortType, onSortTypeChange) = rememberEnumPreference(
         SongSortTypeKey,
@@ -125,16 +129,21 @@ fun CachePlaylistScreen(
     val (sortDescending, onSortDescendingChange) = rememberPreference(SongSortDescendingKey, true)
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
 
-    val sortedSongs = remember(cachedSongs, sortType, sortDescending) {
+    val sortedSongs = remember(cachedSongs, songPlayStatsById, sortType, sortDescending) {
+        val isStatSort = sortType == SongSortType.PLAY_TIME ||
+            sortType == SongSortType.PLAY_COUNT ||
+            sortType == SongSortType.LAST_PLAYED
         val sorted = when (sortType) {
             SongSortType.CREATE_DATE -> cachedSongs.sortedBy { it.song.dateDownload ?: LocalDateTime.MIN }
             SongSortType.NAME -> cachedSongs.sortedBy { it.song.title }
             SongSortType.ARTIST -> cachedSongs.sortedBy { song ->
                 song.artists.joinToString(separator = "") { it.name }
             }
-            SongSortType.PLAY_TIME -> cachedSongs.sortedBy { it.song.totalPlayTime }
+            SongSortType.PLAY_TIME -> sortSongsByPlayTimeAlwaysLast(cachedSongs, sortDescending)
+            SongSortType.PLAY_COUNT -> sortSongsByPlayCountAlwaysLast(cachedSongs, songPlayStatsById, sortDescending)
+            SongSortType.LAST_PLAYED -> sortSongsByLastPlayedAlwaysLast(cachedSongs, songPlayStatsById, sortDescending)
         }
-        if (sortDescending) sorted.reversed() else sorted
+        if (isStatSort) sorted else if (sortDescending) sorted.reversed() else sorted
     }
 
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
@@ -247,6 +256,8 @@ fun CachePlaylistScreen(
                                         SongSortType.NAME -> R.string.sort_by_name
                                         SongSortType.ARTIST -> R.string.sort_by_artist
                                         SongSortType.PLAY_TIME -> R.string.sort_by_play_time
+                                        SongSortType.PLAY_COUNT -> R.string.sort_by_play_count
+                                        SongSortType.LAST_PLAYED -> R.string.sort_by_last_played
                                     }
                                 },
                                 modifier = Modifier.weight(1f),

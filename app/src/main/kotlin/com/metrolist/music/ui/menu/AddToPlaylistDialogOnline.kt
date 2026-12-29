@@ -232,6 +232,8 @@ fun AddToPlaylistDialogOnline(
                                                 PlaylistSortType.NAME         -> R.string.sort_by_name
                                                 PlaylistSortType.SONG_COUNT   -> R.string.sort_by_song_count
                                                 PlaylistSortType.LAST_UPDATED -> R.string.sort_by_last_updated
+                                                PlaylistSortType.PLAY_TIME    -> R.string.sort_by_most_played
+                                                PlaylistSortType.LAST_PLAYED  -> R.string.sort_by_last_played
                                             }),
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         )

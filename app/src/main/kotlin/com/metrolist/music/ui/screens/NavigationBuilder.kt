@@ -460,7 +460,7 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable("wrapped") {
-        WrappedScreen()
+        WrappedScreen(onBack = { navController.popBackStack() })
     }
 
     composable("equalizer") {

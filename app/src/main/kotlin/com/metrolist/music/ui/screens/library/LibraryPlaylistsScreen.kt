@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -71,6 +72,8 @@ import com.metrolist.music.constants.GridItemsSizeKey
 import com.metrolist.music.constants.GridThumbnailHeight
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.LibraryViewType
+import com.metrolist.music.constants.PlaylistFilter
+import com.metrolist.music.constants.PlaylistFilterKey
 import com.metrolist.music.constants.PlaylistSortDescendingKey
 import com.metrolist.music.constants.PlaylistSortType
 import com.metrolist.music.constants.PlaylistSortTypeKey
@@ -85,6 +88,7 @@ import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.screens.Screens
+import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.CreatePlaylistDialog
 import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchHeader
@@ -128,6 +132,7 @@ fun LibraryPlaylistsScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var viewType by rememberEnumPreference(PlaylistViewTypeKey, LibraryViewType.GRID)
+    var playlistFilter by rememberEnumPreference(PlaylistFilterKey, PlaylistFilter.ALL)
     val (sortType, onSortTypeChange) = rememberEnumPreference(
         PlaylistSortTypeKey,
         PlaylistSortType.CREATE_DATE
@@ -350,6 +355,22 @@ fun LibraryPlaylistsScreen(
         )
     }
 
+    val playlistFilterContent = @Composable {
+        Row {
+            Spacer(Modifier.width(12.dp))
+            ChipsRow(
+                chips =
+                    listOf(
+                        PlaylistFilter.ALL to stringResource(R.string.filter_all),
+                        PlaylistFilter.DOWNLOADED to stringResource(R.string.filter_downloaded),
+                    ),
+                currentValue = playlistFilter,
+                onValueUpdate = { playlistFilter = it },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
     val headerContent = @Composable {
         LibrarySearchHeader(
             isSearchActive = isSearchActive,
@@ -373,6 +394,8 @@ fun LibraryPlaylistsScreen(
                         PlaylistSortType.NAME -> R.string.sort_by_name
                         PlaylistSortType.SONG_COUNT -> R.string.sort_by_song_count
                         PlaylistSortType.LAST_UPDATED -> R.string.sort_by_last_updated
+                        PlaylistSortType.PLAY_TIME -> R.string.sort_by_most_played
+                        PlaylistSortType.LAST_PLAYED -> R.string.sort_by_last_played
                     }
                 },
             )
@@ -438,6 +461,13 @@ fun LibraryPlaylistsScreen(
                         contentType = CONTENT_TYPE_HEADER,
                     ) {
                         filterContent()
+                    }
+
+                    item(
+                        key = "playlist_filter",
+                        contentType = CONTENT_TYPE_HEADER,
+                    ) {
+                        playlistFilterContent()
                     }
 
                     item(
@@ -546,6 +576,14 @@ fun LibraryPlaylistsScreen(
                         contentType = CONTENT_TYPE_HEADER,
                     ) {
                         filterContent()
+                    }
+
+                    item(
+                        key = "playlist_filter",
+                        span = { GridItemSpan(maxLineSpan) },
+                        contentType = CONTENT_TYPE_HEADER,
+                    ) {
+                        playlistFilterContent()
                     }
 
                     item(

@@ -329,6 +329,8 @@ val SongFilterKey = stringPreferencesKey("songFilter")
 val ArtistFilterKey = stringPreferencesKey("artistFilter")
 val AlbumFilterKey = stringPreferencesKey("albumFilter")
 val PodcastFilterKey = stringPreferencesKey("podcastFilter")
+val PlaylistFilterKey = stringPreferencesKey("playlistFilter")
+val WrappedCardDismissedYearKey = intPreferencesKey("wrappedCardDismissedYear")
 
 val LastFullSyncKey = longPreferencesKey("last_full_sync")
 val LastWeeklyMostPlaylistSyncKey = longPreferencesKey("last_weekly_most_playlist_sync")
@@ -362,8 +364,6 @@ val LyricsNeutralColorKey = booleanPreferencesKey("lyricsNeutralColor")
 val GlobalLyricsOffsetMsKey = intPreferencesKey("globalLyricsOffsetMs")
 val SimpMusicMigrationDoneKey = booleanPreferencesKey("simpMusicMigrationDone")
 val QueueEditLockKey = booleanPreferencesKey("queueEditLock")
-val ShowWrappedCardKey = booleanPreferencesKey("show_wrapped_card")
-val WrappedSeenKey = booleanPreferencesKey("wrapped_seen")
 val LastSeenVersionKey = stringPreferencesKey("lastSeenVersion")
 val RandomizeHomeOrderKey = booleanPreferencesKey("randomizeHomeOrder")
 
@@ -401,6 +401,12 @@ enum class AlbumFilter {
     LIBRARY,
     LIKED,
     UPLOADED,
+    DOWNLOADED,
+}
+
+enum class PlaylistFilter {
+    ALL,
+    DOWNLOADED,
 }
 
 enum class PodcastFilter {
@@ -414,6 +420,8 @@ enum class SongSortType {
     NAME,
     ARTIST,
     PLAY_TIME,
+    PLAY_COUNT,
+    LAST_PLAYED,
 }
 
 enum class PlaylistSongSortType {
@@ -445,6 +453,7 @@ enum class AlbumSortType {
     SONG_COUNT,
     LENGTH,
     PLAY_TIME,
+    LAST_PLAYED,
 }
 
 enum class PlaylistSortType {
@@ -452,6 +461,8 @@ enum class PlaylistSortType {
     NAME,
     SONG_COUNT,
     LAST_UPDATED,
+    PLAY_TIME,
+    LAST_PLAYED,
 }
 
 enum class MixSortType {

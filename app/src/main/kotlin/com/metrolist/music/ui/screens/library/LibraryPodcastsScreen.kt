@@ -367,6 +367,8 @@ fun LibraryPodcastsScreen(
                                         SongSortType.NAME -> R.string.sort_by_name
                                         SongSortType.ARTIST -> R.string.sort_by_artist
                                         SongSortType.PLAY_TIME -> R.string.sort_by_play_time
+                                        SongSortType.PLAY_COUNT -> R.string.sort_by_play_count
+                                        SongSortType.LAST_PLAYED -> R.string.sort_by_last_played
                                     }
                                 },
                             )

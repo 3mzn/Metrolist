@@ -766,6 +766,17 @@ fun StatsScreen(
                     )
                 }
             } else if (!isSearching) {
+                val today = java.time.LocalDate.now()
+                val showWrapped =
+                    (today.month == java.time.Month.DECEMBER && today.dayOfMonth >= 3) ||
+                        (today.month == java.time.Month.JANUARY && today.dayOfMonth == 1)
+                if (showWrapped) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { navController.navigate("wrapped") },
+                    ) {
+                        Text(stringResource(R.string.wrapped))
+                    }
+                }
                 androidx.compose.material3.IconButton(
                     onClick = { isSearching = true },
                 ) {

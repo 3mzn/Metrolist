@@ -13,6 +13,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.db.entities.SongPlayStat
 import com.metrolist.music.di.DownloadCache
 import com.metrolist.music.di.PlayerCache
 import com.metrolist.music.extensions.filterExplicit
@@ -72,6 +73,12 @@ class CachePlaylistViewModel
                     .filterVideoSongs(hideVideoSongs)
             }.flowOn(Dispatchers.IO)
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+        /** Recorded-play aggregates for the screen's play-count/last-played sorts. */
+        val songPlayStatsById: StateFlow<Map<String, SongPlayStat>> =
+            database.songPlayStats()
+                .map { stats -> stats.associateBy { it.songId } }
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
 
         fun removeSongFromCache(songId: String) {
             playerCache.removeResource(songId)

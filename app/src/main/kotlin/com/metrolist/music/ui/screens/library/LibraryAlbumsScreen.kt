@@ -129,6 +129,7 @@ fun LibraryAlbumsScreen(
                         AlbumFilter.LIKED to stringResource(R.string.filter_liked),
                         AlbumFilter.LIBRARY to stringResource(R.string.filter_library),
                         AlbumFilter.UPLOADED to stringResource(R.string.filter_uploaded),
+                        AlbumFilter.DOWNLOADED to stringResource(R.string.filter_downloaded),
                     ),
                 currentValue = filter,
                 onValueUpdate = {
@@ -202,6 +203,7 @@ fun LibraryAlbumsScreen(
                         AlbumSortType.SONG_COUNT -> R.string.sort_by_song_count
                         AlbumSortType.LENGTH -> R.string.sort_by_length
                         AlbumSortType.PLAY_TIME -> R.string.sort_by_play_time
+                        AlbumSortType.LAST_PLAYED -> R.string.sort_by_last_played
                     }
                 },
             )

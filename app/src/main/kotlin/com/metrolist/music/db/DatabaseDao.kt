@@ -29,17 +29,26 @@ import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.AlbumArtistMap
 import com.metrolist.music.db.entities.AlbumEntity
+import com.metrolist.music.db.entities.AlbumPlayStat
 import com.metrolist.music.db.entities.AlbumWithSongs
 import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.ArtistEntity
+import com.metrolist.music.db.entities.ArtistPlayStat
 import com.metrolist.music.db.entities.Event
 import com.metrolist.music.db.entities.EventWithSong
 import com.metrolist.music.db.entities.FormatEntity
+import com.metrolist.music.db.entities.HistoryArtistCredit
+import com.metrolist.music.db.entities.HistoryBucket
+import com.metrolist.music.db.entities.HistoryEpisodeKey
+import com.metrolist.music.db.entities.HistoryPlay
+import com.metrolist.music.db.HistorySyncRow
+import com.metrolist.music.db.entities.HistoryStatGroup
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.MirrorSkipEntity
 import com.metrolist.music.db.entities.PlayCountEntity
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.PlaylistPlayStat
 import com.metrolist.music.db.entities.PlaylistSong
 import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.db.entities.PodcastEntity
@@ -49,6 +58,7 @@ import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.db.entities.SetVideoIdEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongAlbumMap
+import com.metrolist.music.db.entities.SongPlayStat
 import com.metrolist.music.db.entities.SongArtistMap
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.db.entities.SongWithStats
@@ -59,6 +69,7 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.ArtistNameAliases
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -78,6 +89,196 @@ import java.util.Locale
  * Safe pattern: @Query("SELECT * FROM song WHERE id = :songId")
  * Unsafe pattern: @Query("SELECT * FROM song WHERE id = " + userInput) // DO NOT USE
  */
+/**
+ * Sorts [items] by a play statistic with unplayed items always last, in both directions
+ * (decided for upstream #20; the old SQL-then-reverse pattern would flip unplayed items to
+ * the front when ascending). Ties break by title with a primary-strength collator, matching
+ * the NAME sort, so ordering is deterministic and stable in both directions.
+ */
+private fun <T> sortedAlwaysLast(
+    items: List<T>,
+    descending: Boolean,
+    isPlayed: (T) -> Boolean,
+    compareValues: (T, T) -> Int,
+    title: (T) -> String,
+): List<T> {
+    val collator = Collator.getInstance(Locale.getDefault())
+    collator.strength = Collator.PRIMARY
+    return items.sortedWith { a, b ->
+        val aPlayed = isPlayed(a)
+        val bPlayed = isPlayed(b)
+        if (aPlayed != bPlayed) return@sortedWith if (aPlayed) -1 else 1
+        val cmp =
+            if (aPlayed) {
+                val c = compareValues(a, b)
+                if (descending) -c else c
+            } else {
+                0
+            }
+        if (cmp != 0) cmp else collator.compare(title(a), title(b))
+    }
+}
+
+internal fun sortSongsByPlayTimeAlwaysLast(songs: List<Song>, descending: Boolean): List<Song> =
+    sortedAlwaysLast(
+        items = songs,
+        descending = descending,
+        isPlayed = { it.song.totalPlayTime > 0 },
+        compareValues = { a, b -> a.song.totalPlayTime.compareTo(b.song.totalPlayTime) },
+        title = { it.song.title },
+    )
+
+internal fun sortSongsByPlayCountAlwaysLast(
+    songs: List<Song>,
+    statsById: Map<String, SongPlayStat>,
+    descending: Boolean,
+): List<Song> =
+    sortedAlwaysLast(
+        items = songs,
+        descending = descending,
+        isPlayed = { (statsById[it.id]?.playCount ?: 0L) > 0 },
+        compareValues = { a, b ->
+            (statsById[a.id]?.playCount ?: 0L).compareTo(statsById[b.id]?.playCount ?: 0L)
+        },
+        title = { it.song.title },
+    )
+
+internal fun sortSongsByLastPlayedAlwaysLast(
+    songs: List<Song>,
+    statsById: Map<String, SongPlayStat>,
+    descending: Boolean,
+): List<Song> =
+    sortedAlwaysLast(
+        items = songs,
+        descending = descending,
+        isPlayed = { statsById[it.id]?.lastPlayedAt != null },
+        compareValues = { a, b ->
+            statsById[a.id]!!.lastPlayedAt!!.compareTo(statsById[b.id]!!.lastPlayedAt!!)
+        },
+        title = { it.song.title },
+    )
+
+internal fun sortAlbumsByLastPlayedAlwaysLast(
+    albums: List<Album>,
+    lastPlayedById: Map<String, LocalDateTime?>,
+    descending: Boolean,
+): List<Album> =
+    sortedAlwaysLast(
+        items = albums,
+        descending = descending,
+        isPlayed = { lastPlayedById[it.id] != null },
+        compareValues = { a, b -> lastPlayedById[a.id]!!.compareTo(lastPlayedById[b.id]!!) },
+        title = { it.album.title },
+    )
+
+internal fun sortAlbumsByPlayTimeAlwaysLast(
+    albums: List<Album>,
+    totalById: Map<String, Long>,
+    descending: Boolean,
+): List<Album> =
+    sortedAlwaysLast(
+        items = albums,
+        descending = descending,
+        isPlayed = { (totalById[it.id] ?: 0L) > 0 },
+        compareValues = { a, b -> (totalById[a.id] ?: 0L).compareTo(totalById[b.id] ?: 0L) },
+        title = { it.album.title },
+    )
+
+internal fun sortArtistsByPlayTimeAlwaysLast(
+    artists: List<Artist>,
+    totalById: Map<String, Long>,
+    descending: Boolean,
+): List<Artist> =
+    sortedAlwaysLast(
+        items = artists,
+        descending = descending,
+        isPlayed = { (totalById[it.id] ?: 0L) > 0 },
+        compareValues = { a, b -> (totalById[a.id] ?: 0L).compareTo(totalById[b.id] ?: 0L) },
+        title = { it.artist.name },
+    )
+
+internal fun sortPlaylistsByLastPlayedAlwaysLast(
+    playlists: List<Playlist>,
+    lastPlayedById: Map<String, LocalDateTime?>,
+    descending: Boolean,
+): List<Playlist> =
+    sortedAlwaysLast(
+        items = playlists,
+        descending = descending,
+        isPlayed = { lastPlayedById[it.id] != null },
+        compareValues = { a, b -> lastPlayedById[a.id]!!.compareTo(lastPlayedById[b.id]!!) },
+        title = { it.playlist.name },
+    )
+
+internal fun sortPlaylistsByPlayTimeAlwaysLast(
+    playlists: List<Playlist>,
+    totalById: Map<String, Long>,
+    descending: Boolean,
+): List<Playlist> =
+    sortedAlwaysLast(
+        items = playlists,
+        descending = descending,
+        isPlayed = { (totalById[it.id] ?: 0L) > 0 },
+        compareValues = { a, b -> (totalById[a.id] ?: 0L).compareTo(totalById[b.id] ?: 0L) },
+        title = { it.playlist.name },
+    )
+
+private fun Flow<List<Song>>.sortedBySongPlayStats(
+    stats: Flow<List<SongPlayStat>>,
+    descending: Boolean,
+    lastPlayed: Boolean,
+): Flow<List<Song>> =
+    combine(this, stats) { songs, st ->
+        val byId = st.associateBy { it.songId }
+        if (lastPlayed) {
+            sortSongsByLastPlayedAlwaysLast(songs, byId, descending)
+        } else {
+            sortSongsByPlayCountAlwaysLast(songs, byId, descending)
+        }
+    }
+
+private fun Flow<List<Album>>.sortedByAlbumPlayStats(
+    stats: Flow<List<AlbumPlayStat>>,
+    descending: Boolean,
+    lastPlayed: Boolean,
+): Flow<List<Album>> =
+    combine(this, stats) { albums, st ->
+        if (lastPlayed) {
+            sortAlbumsByLastPlayedAlwaysLast(albums, st.associate { it.albumId to it.lastPlayedAt }, descending)
+        } else {
+            sortAlbumsByPlayTimeAlwaysLast(albums, st.associate { it.albumId to it.totalPlayTime }, descending)
+        }
+    }
+
+private fun Flow<List<Artist>>.sortedByArtistPlayTime(
+    stats: Flow<List<ArtistPlayStat>>,
+    descending: Boolean,
+): Flow<List<Artist>> =
+    combine(this, stats) { artists, st ->
+        sortArtistsByPlayTimeAlwaysLast(artists, st.associate { it.artistId to it.totalPlayTime }, descending)
+    }
+
+private fun Flow<List<Playlist>>.sortedByPlaylistPlayStats(
+    stats: Flow<List<PlaylistPlayStat>>,
+    descending: Boolean,
+    lastPlayed: Boolean,
+): Flow<List<Playlist>> =
+    combine(this, stats) { playlists, st ->
+        if (lastPlayed) {
+            sortPlaylistsByLastPlayedAlwaysLast(
+                playlists,
+                st.associate { it.playlistId to it.lastPlayedAt },
+                descending,
+            )
+        } else {
+            sortPlaylistsByPlayTimeAlwaysLast(
+                playlists,
+                st.associate { it.playlistId to it.totalPlayTime },
+                descending,
+            )
+        }
+    }
+
 @Dao
 interface DatabaseDao {
     @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
@@ -125,6 +326,9 @@ interface DatabaseDao {
 
     @Query("SELECT * FROM album WHERE id = :albumId LIMIT 1")
     suspend fun albumEntity(albumId: String): AlbumEntity?
+
+    @Query("SELECT * FROM album WHERE id IN (:albumIds)")
+    suspend fun albumEntitiesByIds(albumIds: List<String>): List<AlbumEntity>
 
     @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY title")
     suspend fun likedAlbumEntitiesByNameAsc(): List<AlbumEntity>
@@ -196,8 +400,16 @@ interface DatabaseDao {
                     }
             }
 
-        SongSortType.PLAY_TIME -> songsByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> songsByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> songsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> songsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT * FROM song WHERE liked ORDER BY rowId")
@@ -250,12 +462,197 @@ interface DatabaseDao {
                     }
             }
 
-        SongSortType.PLAY_TIME -> likedSongsByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> likedSongsByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> likedSongsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> likedSongsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT COUNT(1) FROM song WHERE liked")
     fun likedSongsCount(): Flow<Int>
+
+    /** Recorded-play aggregates per song; songs with no events are absent (unplayed). */
+    @Query("SELECT songId AS songId, COUNT(*) AS playCount, MAX(timestamp) AS lastPlayedAt FROM event GROUP BY songId")
+    fun songPlayStats(): Flow<List<SongPlayStat>>
+
+    /** Recorded-play aggregates per album over its songs via song_album_map. */
+    @Query(
+        "SELECT album.id AS albumId, " +
+            "(SELECT COALESCE(SUM(song.totalPlayTime), 0) FROM song_album_map JOIN song ON song.id = song_album_map.songId WHERE song_album_map.albumId = album.id) AS totalPlayTime, " +
+            "(SELECT MAX(event.timestamp) FROM song_album_map JOIN song ON song.id = song_album_map.songId JOIN event ON event.songId = song.id WHERE song_album_map.albumId = album.id) AS lastPlayedAt " +
+            "FROM album",
+    )
+    fun albumPlayStats(): Flow<List<AlbumPlayStat>>
+
+    /** Recorded-play aggregates per playlist over its songs via playlist_song_map. */
+    @Query(
+        "SELECT playlist_song_map.playlistId AS playlistId, " +
+            "(SELECT COALESCE(SUM(song.totalPlayTime), 0) FROM playlist_song_map m JOIN song ON song.id = m.songId WHERE m.playlistId = playlist_song_map.playlistId) AS totalPlayTime, " +
+            "(SELECT MAX(event.timestamp) FROM playlist_song_map m JOIN event ON event.songId = m.songId WHERE m.playlistId = playlist_song_map.playlistId) AS lastPlayedAt " +
+            "FROM playlist_song_map GROUP BY playlist_song_map.playlistId",
+    )
+    fun playlistPlayStats(): Flow<List<PlaylistPlayStat>>
+
+    /** Total listening time per artist over its songs via song_artist_map. */
+    @Query(
+        "SELECT artist.id AS artistId, " +
+            "(SELECT COALESCE(SUM(song.totalPlayTime), 0) FROM song_artist_map JOIN song ON song.id = song_artist_map.songId WHERE song_artist_map.artistId = artist.id) AS totalPlayTime " +
+            "FROM artist",
+    )
+    fun artistPlayStats(): Flow<List<ArtistPlayStat>>
+
+    // --- Wrapped snapshot queries (upstream #18) ---
+    // All exclude podcast episodes: isEpisode flag, plus legacy shows whose albumId is an MPSP browse id
+    // (upstream PR #6938). :excludeVideos mirrors the fork Statistics hide-videos preference.
+
+    /**
+     * Per-song aggregates merged across sources per day (upstream rule): when a song was played
+     * locally on a day, YouTube-history copies of that day's plays only count beyond the local
+     * count, so one listen synced to YouTube is counted once.
+     */
+    @Query(
+        "WITH eligible AS (SELECT e.*, strftime('%Y-%m-%d', e.timestamp / 1000, 'unixepoch') AS localDay FROM event e JOIN song s ON s.id = e.songId " +
+            "WHERE e.timestamp BETWEEN :from AND :to AND (s.isEpisode = 0 OR s.isEpisode IS NULL) AND (s.albumId IS NULL OR s.albumId NOT LIKE 'MPSP%') " +
+            "AND (:excludeVideos = 0 OR s.isVideo = 0 OR s.isVideo IS NULL)), " +
+            "local_counts AS (SELECT songId, localDay, COUNT(*) AS playCount FROM eligible WHERE source != 'YOUTUBE' GROUP BY songId, localDay), " +
+            "merged AS (SELECT e.* FROM eligible e LEFT JOIN local_counts l ON l.songId = e.songId AND l.localDay = e.localDay " +
+            "WHERE e.source != 'YOUTUBE' OR l.playCount IS NULL OR " +
+            "(SELECT COUNT(*) FROM eligible r WHERE r.songId = e.songId AND r.localDay = e.localDay AND r.source = 'YOUTUBE' AND " +
+            "(r.timestamp > e.timestamp OR (r.timestamp = e.timestamp AND (r.remoteOrder > e.remoteOrder OR (r.remoteOrder = e.remoteOrder AND r.id >= e.id))))) > l.playCount) " +
+            "SELECT e.songId AS songId, s.title AS title, " +
+            "COALESCE((SELECT GROUP_CONCAT(name, ', ') FROM (SELECT a.name FROM song_artist_map m JOIN artist a ON a.id = m.artistId WHERE m.songId = e.songId ORDER BY m.position)), '') AS artists, " +
+            "s.albumName AS album, s.albumId AS albumId, s.thumbnailUrl AS thumbnailUrl, s.duration AS duration, " +
+            "COUNT(*) AS playCount, SUM(CASE WHEN e.playTimeKnown THEN e.playTime ELSE 0 END) AS playTimeMs, " +
+            "SUM(CASE WHEN e.playTimeKnown AND e.playTime > 0 THEN 1 ELSE 0 END) AS measuredPlayCount, " +
+            "MAX(e.id) AS lastEventId, MAX(e.timestamp) AS lastPlayedAt " +
+            "FROM merged e JOIN song s ON s.id = e.songId GROUP BY e.songId",
+    )
+    suspend fun historyStatGroups(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        excludeVideos: Boolean,
+    ): List<HistoryStatGroup>
+
+    /** Per-song/per-day merged counts (bucket = "songId yyyy-MM-dd"), for Last.fm de-duplication. */
+    @Query(
+        "WITH eligible AS (SELECT e.*, strftime('%Y-%m-%d', e.timestamp / 1000, 'unixepoch') AS localDay FROM event e JOIN song s ON s.id = e.songId " +
+            "WHERE e.timestamp BETWEEN :from AND :to AND (s.isEpisode = 0 OR s.isEpisode IS NULL) AND (s.albumId IS NULL OR s.albumId NOT LIKE 'MPSP%') " +
+            "AND (:excludeVideos = 0 OR s.isVideo = 0 OR s.isVideo IS NULL)), " +
+            "local_counts AS (SELECT songId, localDay, COUNT(*) AS playCount FROM eligible WHERE source != 'YOUTUBE' GROUP BY songId, localDay), " +
+            "merged AS (SELECT e.* FROM eligible e LEFT JOIN local_counts l ON l.songId = e.songId AND l.localDay = e.localDay " +
+            "WHERE e.source != 'YOUTUBE' OR l.playCount IS NULL OR " +
+            "(SELECT COUNT(*) FROM eligible r WHERE r.songId = e.songId AND r.localDay = e.localDay AND r.source = 'YOUTUBE' AND " +
+            "(r.timestamp > e.timestamp OR (r.timestamp = e.timestamp AND (r.remoteOrder > e.remoteOrder OR (r.remoteOrder = e.remoteOrder AND r.id >= e.id))))) > l.playCount) " +
+            "SELECT e.songId || ' ' || localDay AS bucket, COUNT(*) AS playCount " +
+            "FROM merged e GROUP BY e.songId, localDay",
+    )
+    suspend fun historySongDayCounts(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        excludeVideos: Boolean,
+    ): List<HistoryBucket>
+
+    @Query(
+        "SELECT m.songId AS songId, a.id AS id, a.name AS name, a.thumbnailUrl AS thumbnailUrl " +
+            "FROM song_artist_map m JOIN artist a ON a.id = m.artistId WHERE m.songId IN (:songIds)",
+    )
+    suspend fun historyArtistCredits(songIds: List<String>): List<HistoryArtistCredit>
+
+    /** Plays per hour-of-day from plays with a real local time (upstream precise-time filter). */
+    @Query(
+        "SELECT strftime('%H', e.timestamp / 1000, 'unixepoch') AS bucket, COUNT(*) AS playCount FROM event e JOIN song s ON s.id = e.songId " +
+            "WHERE e.timestamp BETWEEN :from AND :to AND (s.isEpisode = 0 OR s.isEpisode IS NULL) AND (s.albumId IS NULL OR s.albumId NOT LIKE 'MPSP%') " +
+            "AND (:excludeVideos = 0 OR s.isVideo = 0 OR s.isVideo IS NULL) " +
+            "AND e.remoteDateLabel IS NULL AND (e.source != 'YOUTUBE' OR e.playTimeKnown = 1) " +
+            "GROUP BY bucket ORDER BY bucket",
+    )
+    suspend fun historyHourlyBuckets(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        excludeVideos: Boolean,
+    ): List<HistoryBucket>
+
+    /** Per-song/day counts from precise-time plays only, for Wrapped day buckets (bucket = "songId yyyy-MM-dd"). */
+    @Query(
+        "SELECT e.songId || ' ' || strftime('%Y-%m-%d', e.timestamp / 1000, 'unixepoch') AS bucket, COUNT(*) AS playCount FROM event e JOIN song s ON s.id = e.songId " +
+            "WHERE e.timestamp BETWEEN :from AND :to AND (s.isEpisode = 0 OR s.isEpisode IS NULL) AND (s.albumId IS NULL OR s.albumId NOT LIKE 'MPSP%') " +
+            "AND (:excludeVideos = 0 OR s.isVideo = 0 OR s.isVideo IS NULL) " +
+            "AND e.remoteDateLabel IS NULL AND (e.source != 'YOUTUBE' OR e.playTimeKnown = 1) " +
+            "GROUP BY bucket",
+    )
+    suspend fun historyWrappedDayBuckets(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        excludeVideos: Boolean,
+    ): List<HistoryBucket>
+
+    /** Measured precise-time plays in order, for longest-session computation. */
+    @Query(
+        "SELECT e.timestamp AS timestamp, e.playTime AS playTime, e.utcOffsetMinutes AS utcOffsetMinutes FROM event e JOIN song s ON s.id = e.songId " +
+            "WHERE e.timestamp BETWEEN :from AND :to AND (s.isEpisode = 0 OR s.isEpisode IS NULL) AND (s.albumId IS NULL OR s.albumId NOT LIKE 'MPSP%') " +
+            "AND (:excludeVideos = 0 OR s.isVideo = 0 OR s.isVideo IS NULL) " +
+            "AND e.remoteDateLabel IS NULL AND (e.source != 'YOUTUBE' OR e.playTimeKnown = 1) AND e.playTimeKnown = 1 AND e.playTime > 0 " +
+            "ORDER BY e.timestamp, e.id",
+    )
+    suspend fun historySessionPlays(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        excludeVideos: Boolean,
+    ): List<HistoryPlay>
+
+    // --- YouTube history sync storage (upstream #18) ---
+
+    @Query("SELECT id FROM event WHERE remoteFeedbackToken = :token LIMIT 1")
+    suspend fun eventIdForToken(token: String): Long?
+
+    @Query(
+        "SELECT id AS id, songId AS songId, timestamp AS timestamp, source AS source, remoteOrder AS remoteOrder, " +
+            "remoteFeedbackToken AS remoteFeedbackToken, remoteSynced AS remoteSynced, remoteAccountKey AS remoteAccountKey, " +
+            "remoteDateLabel AS remoteDateLabel, playTimeKnown AS playTimeKnown " +
+            "FROM event WHERE remoteFeedbackToken IN (:tokens)",
+    )
+    suspend fun historyEventsByTokens(tokens: List<String>): List<HistorySyncRow>
+
+    @Query(
+        "SELECT id AS id, songId AS songId, timestamp AS timestamp, source AS source, remoteOrder AS remoteOrder, " +
+            "remoteFeedbackToken AS remoteFeedbackToken, remoteSynced AS remoteSynced, remoteAccountKey AS remoteAccountKey, " +
+            "remoteDateLabel AS remoteDateLabel, playTimeKnown AS playTimeKnown " +
+            "FROM event WHERE source = 'YOUTUBE' AND timestamp >= :from AND timestamp < :to " +
+            "AND songId IN (:songIds) AND (remoteAccountKey IS NULL OR remoteAccountKey = :accountKey) " +
+            "ORDER BY timestamp DESC, id DESC",
+    )
+    suspend fun historyYouTubeRows(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        songIds: List<String>,
+        accountKey: String,
+    ): List<HistorySyncRow>
+
+    @Query(
+        "UPDATE event SET timestamp = :timestamp, remoteDateLabel = :label, remoteOrder = :remoteOrder, " +
+            "remoteAccountKey = :accountKey, remoteFeedbackToken = :token, remoteSynced = 1 WHERE id = :id",
+    )
+    suspend fun updateHistoryEvent(
+        id: Long,
+        timestamp: LocalDateTime,
+        label: String,
+        remoteOrder: Int,
+        accountKey: String,
+        token: String?,
+    )
+
+    /** Episode songs (flagged, or legacy shows with an MPSP album/browse id) for Last.fm exclusion matching. */
+    @Query(
+        "SELECT s.title AS title, COALESCE((SELECT GROUP_CONCAT(name, ', ') FROM (SELECT a.name FROM song_artist_map m JOIN artist a ON a.id = m.artistId WHERE m.songId = s.id ORDER BY m.position)), '') AS artists " +
+            "FROM song s WHERE s.isEpisode = 1 OR s.albumId LIKE 'MPSP%'",
+    )
+    suspend fun historyEpisodeKeys(): List<HistoryEpisodeKey>
 
     @Transaction
     @Query("SELECT song.* FROM song JOIN song_album_map ON song.id = song_album_map.songId WHERE song_album_map.albumId = :albumId")
@@ -899,29 +1296,6 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query(
-        """
-        SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM song_artist_map
-                         JOIN song ON song_artist_map.songId = song.id
-                WHERE artistId = artist.id
-                  AND song.inLibrary IS NOT NULL) AS songCount
-        FROM artist
-                 JOIN(SELECT artistId, SUM(totalPlayTime) AS totalPlayTime
-                      FROM song_artist_map
-                               JOIN song
-                                    ON song_artist_map.songId = song.id
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime)
-                     ON artist.id = artistId
-        WHERE songCount > 0
-    """
-    )
-    fun artistsByPlayTimeAsc(): Flow<List<Artist>>
-
-    @Transaction
-    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY bookmarkedAt")
     fun artistsBookmarkedByCreateDateAsc(): Flow<List<Artist>>
 
@@ -935,39 +1309,24 @@ interface DatabaseDao {
     @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY songCount")
     fun artistsBookmarkedBySongCountAsc(): Flow<List<Artist>>
 
-    @Transaction
-    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query(
-        """
-        SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM song_artist_map
-                         JOIN song ON song_artist_map.songId = song.id
-                WHERE artistId = artist.id
-                  AND song.inLibrary IS NOT NULL) AS songCount
-        FROM artist
-                 JOIN(SELECT artistId, SUM(totalPlayTime) AS totalPlayTime
-                      FROM song_artist_map
-                               JOIN song
-                                    ON song_artist_map.songId = song.id
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime)
-                     ON artist.id = artistId
-        WHERE bookmarkedAt IS NOT NULL
-    """
-    )
-    fun artistsBookmarkedByPlayTimeAsc(): Flow<List<Artist>>
-
     fun artists(sortType: ArtistSortType, descending: Boolean) =
         when (sortType) {
             ArtistSortType.CREATE_DATE -> artistsByCreateDateAsc()
             ArtistSortType.NAME -> artistsByNameAsc()
             ArtistSortType.SONG_COUNT -> artistsBySongCountAsc()
-            ArtistSortType.PLAY_TIME -> artistsByPlayTimeAsc()
-        }.map { artists ->
-            artists
-                .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
-                .reversed(descending)
+            ArtistSortType.PLAY_TIME -> artistsByCreateDateAsc().sortedByArtistPlayTime(artistPlayStats(), descending)
+        }.let { flow ->
+            if (sortType == ArtistSortType.PLAY_TIME) {
+                flow.map { artists ->
+                    artists.filter { it.artist.isYouTubeArtist || it.artist.isLocal }
+                }
+            } else {
+                flow.map { artists ->
+                    artists
+                        .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
+                        .reversed(descending)
+                }
+            }
         }
 
     fun artistsBookmarked(sortType: ArtistSortType, descending: Boolean) =
@@ -975,11 +1334,19 @@ interface DatabaseDao {
             ArtistSortType.CREATE_DATE -> artistsBookmarkedByCreateDateAsc()
             ArtistSortType.NAME -> artistsBookmarkedByNameAsc()
             ArtistSortType.SONG_COUNT -> artistsBookmarkedBySongCountAsc()
-            ArtistSortType.PLAY_TIME -> artistsBookmarkedByPlayTimeAsc()
-        }.map { artists ->
-            artists
-                .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
-                .reversed(descending)
+            ArtistSortType.PLAY_TIME -> artistsBookmarkedByCreateDateAsc().sortedByArtistPlayTime(artistPlayStats(), descending)
+        }.let { flow ->
+            if (sortType == ArtistSortType.PLAY_TIME) {
+                flow.map { artists ->
+                    artists.filter { it.artist.isYouTubeArtist || it.artist.isLocal }
+                }
+            } else {
+                flow.map { artists ->
+                    artists
+                        .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
+                        .reversed(descending)
+                }
+            }
         }
 
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1022,21 +1389,6 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query(
-        """
-        SELECT album.*
-        FROM album
-                 JOIN song
-                      ON song.albumId = album.id
-        WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND song.inLibrary IS NOT NULL)
-        GROUP BY album.id
-        ORDER BY SUM(song.totalPlayTime)
-    """,
-    )
-    fun albumsByPlayTimeAsc(): Flow<List<Album>>
-
-    @Transaction
-    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY rowId")
     fun albumsLikedByCreateDateAsc(): Flow<List<Album>>
 
@@ -1059,21 +1411,6 @@ interface DatabaseDao {
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY duration")
     fun albumsLikedByLengthAsc(): Flow<List<Album>>
-
-    @Transaction
-    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query(
-        """
-        SELECT album.*
-        FROM album
-                 JOIN song
-                      ON song.albumId = album.id
-        WHERE bookmarkedAt IS NOT NULL
-        GROUP BY album.id
-        ORDER BY SUM(song.totalPlayTime)
-    """
-    )
-    fun albumsLikedByPlayTimeAsc(): Flow<List<Album>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1100,21 +1437,6 @@ interface DatabaseDao {
     @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY duration")
     fun albumsUploadedByLengthAsc(): Flow<List<Album>>
 
-    @Transaction
-    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query(
-        """
-        SELECT album.*
-        FROM album
-                 JOIN song
-                      ON song.albumId = album.id
-        WHERE bookmarkedAt IS NOT NULL
-        GROUP BY album.id
-        ORDER BY SUM(song.totalPlayTime)
-    """
-    )
-    fun albumsUploadedByPlayTimeAsc(): Flow<List<Album>>
-
     fun albums(
         sortType: AlbumSortType,
         descending: Boolean,
@@ -1137,8 +1459,11 @@ interface DatabaseDao {
         AlbumSortType.YEAR -> albumsByYearAsc()
         AlbumSortType.SONG_COUNT -> albumsBySongCountAsc()
         AlbumSortType.LENGTH -> albumsByLengthAsc()
-        AlbumSortType.PLAY_TIME -> albumsByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        AlbumSortType.PLAY_TIME -> albumsByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = false)
+        AlbumSortType.LAST_PLAYED -> albumsByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == AlbumSortType.LAST_PLAYED || sortType == AlbumSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
 
     fun albumsLiked(
         sortType: AlbumSortType,
@@ -1162,8 +1487,11 @@ interface DatabaseDao {
         AlbumSortType.YEAR -> albumsLikedByYearAsc()
         AlbumSortType.SONG_COUNT -> albumsLikedBySongCountAsc()
         AlbumSortType.LENGTH -> albumsLikedByLengthAsc()
-        AlbumSortType.PLAY_TIME -> albumsLikedByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        AlbumSortType.PLAY_TIME -> albumsLikedByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = false)
+        AlbumSortType.LAST_PLAYED -> albumsLikedByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == AlbumSortType.LAST_PLAYED || sortType == AlbumSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
 
     fun albumsUploaded(
         sortType: AlbumSortType,
@@ -1187,8 +1515,54 @@ interface DatabaseDao {
         AlbumSortType.YEAR -> albumsUploadedByYearAsc()
         AlbumSortType.SONG_COUNT -> albumsUploadedBySongCountAsc()
         AlbumSortType.LENGTH -> albumsUploadedByLengthAsc()
-        AlbumSortType.PLAY_TIME -> albumsUploadedByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        AlbumSortType.PLAY_TIME -> albumsUploadedByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = false)
+        AlbumSortType.LAST_PLAYED -> albumsUploadedByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == AlbumSortType.LAST_PLAYED || sortType == AlbumSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
+
+    /**
+     * Albums whose every track (via song_album_map) is explicitly downloaded.
+     * Empty albums never qualify. Ordered by rowId (the CREATE_DATE order); other
+     * sorts are applied in memory by [albumsDownloaded].
+     */
+    @Transaction
+    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
+    @Query(
+        "SELECT album.* FROM album " +
+            "WHERE EXISTS(SELECT 1 FROM song_album_map JOIN song ON song.id = song_album_map.songId WHERE song_album_map.albumId = album.id) " +
+            "AND NOT EXISTS(SELECT 1 FROM song_album_map JOIN song ON song.id = song_album_map.songId WHERE song_album_map.albumId = album.id AND (song.isDownloaded = 0 OR song.isDownloaded IS NULL)) " +
+            "ORDER BY rowId",
+    )
+    fun downloadedAlbumsByCreateDateAsc(): Flow<List<Album>>
+
+    fun albumsDownloaded(
+        sortType: AlbumSortType,
+        descending: Boolean,
+    ) = when (sortType) {
+        AlbumSortType.CREATE_DATE -> downloadedAlbumsByCreateDateAsc()
+        AlbumSortType.NAME ->
+            downloadedAlbumsByCreateDateAsc().map { albums ->
+                val collator = Collator.getInstance(Locale.getDefault())
+                collator.strength = Collator.PRIMARY
+                albums.sortedWith(compareBy(collator) { it.album.title })
+            }
+
+        AlbumSortType.ARTIST ->
+            downloadedAlbumsByCreateDateAsc().map { albums ->
+                val collator = Collator.getInstance(Locale.getDefault())
+                collator.strength = Collator.PRIMARY
+                albums.sortedWith(compareBy(collator) { album -> album.artists.joinToString("") { it.name } })
+            }
+
+        AlbumSortType.YEAR -> downloadedAlbumsByCreateDateAsc().map { albums -> albums.sortedBy { it.album.year } }
+        AlbumSortType.SONG_COUNT -> downloadedAlbumsByCreateDateAsc().map { albums -> albums.sortedBy { it.album.songCount } }
+        AlbumSortType.LENGTH -> downloadedAlbumsByCreateDateAsc().map { albums -> albums.sortedBy { it.album.duration } }
+        AlbumSortType.PLAY_TIME -> downloadedAlbumsByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = false)
+        AlbumSortType.LAST_PLAYED -> downloadedAlbumsByCreateDateAsc().sortedByAlbumPlayStats(albumPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == AlbumSortType.LAST_PLAYED || sortType == AlbumSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1249,7 +1623,47 @@ interface DatabaseDao {
 
         PlaylistSortType.SONG_COUNT -> playlistsBySongCountAsc()
         PlaylistSortType.LAST_UPDATED -> playlistsByUpdatedDateAsc()
-    }.map { it.reversed(descending) }
+        PlaylistSortType.PLAY_TIME -> playlistsByCreateDateAsc().sortedByPlaylistPlayStats(playlistPlayStats(), descending, lastPlayed = false)
+        PlaylistSortType.LAST_PLAYED -> playlistsByCreateDateAsc().sortedByPlaylistPlayStats(playlistPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == PlaylistSortType.LAST_PLAYED || sortType == PlaylistSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
+
+    /**
+     * Bookmarked playlists whose every track (via playlist_song_map) is explicitly downloaded.
+     * Empty playlists never qualify. Ordered by rowId (the CREATE_DATE order); other sorts
+     * are applied in memory by [playlistsDownloaded].
+     */
+    @Transaction
+    @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
+    @Query(
+        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist " +
+            "WHERE bookmarkedAt IS NOT NULL " +
+            "AND EXISTS(SELECT 1 FROM playlist_song_map WHERE playlistId = playlist.id) " +
+            "AND NOT EXISTS(SELECT 1 FROM playlist_song_map JOIN song ON song.id = playlist_song_map.songId WHERE playlist_song_map.playlistId = playlist.id AND (song.isDownloaded = 0 OR song.isDownloaded IS NULL)) " +
+            "ORDER BY rowId",
+    )
+    fun downloadedPlaylistsByCreateDateAsc(): Flow<List<Playlist>>
+
+    fun playlistsDownloaded(
+        sortType: PlaylistSortType,
+        descending: Boolean,
+    ) = when (sortType) {
+        PlaylistSortType.CREATE_DATE -> downloadedPlaylistsByCreateDateAsc()
+        PlaylistSortType.NAME ->
+            downloadedPlaylistsByCreateDateAsc().map { playlists ->
+                val collator = Collator.getInstance(Locale.getDefault())
+                collator.strength = Collator.PRIMARY
+                playlists.sortedWith(compareBy(collator) { it.playlist.name })
+            }
+
+        PlaylistSortType.SONG_COUNT -> downloadedPlaylistsByCreateDateAsc().map { playlists -> playlists.sortedBy { it.songCount } }
+        PlaylistSortType.LAST_UPDATED -> downloadedPlaylistsByCreateDateAsc().map { playlists -> playlists.sortedBy { it.playlist.lastUpdateTime } }
+        PlaylistSortType.PLAY_TIME -> downloadedPlaylistsByCreateDateAsc().sortedByPlaylistPlayStats(playlistPlayStats(), descending, lastPlayed = false)
+        PlaylistSortType.LAST_PLAYED -> downloadedPlaylistsByCreateDateAsc().sortedByPlaylistPlayStats(playlistPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == PlaylistSortType.LAST_PLAYED || sortType == PlaylistSortType.PLAY_TIME) flow else flow.map { it.reversed(descending) }
+    }
 
     @Transaction
     @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE id = :playlistId")
@@ -1373,8 +1787,16 @@ interface DatabaseDao {
             })
         }
 
-        SongSortType.PLAY_TIME -> downloadedSongsByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> downloadedSongsByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> downloadedSongsByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> downloadedSongsByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
@@ -1460,8 +1882,16 @@ interface DatabaseDao {
                     }
             }
 
-        SongSortType.PLAY_TIME -> uploadedSongsByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> uploadedSongsByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> uploadedSongsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> uploadedSongsByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT * FROM song WHERE isEpisode = 1 ORDER BY inLibrary")
@@ -1510,8 +1940,16 @@ interface DatabaseDao {
                     }
             }
 
-        SongSortType.PLAY_TIME -> podcastEpisodesByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> podcastEpisodesByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> podcastEpisodesByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> podcastEpisodesByRowIdAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT * FROM song WHERE isEpisode = 1 AND isDownloaded = 1 ORDER BY dateDownload")
@@ -1557,8 +1995,16 @@ interface DatabaseDao {
                     song.orderedArtists.joinToString("") { it.name }
                 })
             }
-        SongSortType.PLAY_TIME -> savedPodcastEpisodesByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> savedPodcastEpisodesByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> savedPodcastEpisodesByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> savedPodcastEpisodesByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     fun downloadedPodcastEpisodes(
         sortType: SongSortType,
@@ -1579,8 +2025,16 @@ interface DatabaseDao {
                     song.orderedArtists.joinToString("") { it.name }
                 })
             }
-        SongSortType.PLAY_TIME -> downloadedPodcastEpisodesByPlayTimeAsc()
-    }.map { it.reversed(descending) }
+        SongSortType.PLAY_TIME -> downloadedPodcastEpisodesByPlayTimeAsc().map { sortSongsByPlayTimeAlwaysLast(it, descending) }
+        SongSortType.PLAY_COUNT -> downloadedPodcastEpisodesByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = false)
+        SongSortType.LAST_PLAYED -> downloadedPodcastEpisodesByCreateDateAsc().sortedBySongPlayStats(songPlayStats(), descending, lastPlayed = true)
+    }.let { flow ->
+        if (sortType == SongSortType.PLAY_TIME || sortType == SongSortType.PLAY_COUNT || sortType == SongSortType.LAST_PLAYED) {
+            flow
+        } else {
+            flow.map { it.reversed(descending) }
+        }
+    }
 
     @Transaction
     @Query("SELECT * FROM song WHERE title LIKE '%' || :query || '%' AND inLibrary IS NOT NULL LIMIT :previewSize")
@@ -1843,7 +2297,7 @@ interface DatabaseDao {
     fun insert(searchHistory: SearchHistory)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insert(event: Event)
+    fun insert(event: Event): Long
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(map: RelatedSongMap)
