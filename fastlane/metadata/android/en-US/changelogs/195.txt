@@ -1,0 +1,1 @@
+Search now shows the original recordings: signed-in song searches use public catalog rankings, so popular originals are no longer buried under covers. Typing a song title and artist should rank the official upload first.
