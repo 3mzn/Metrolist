@@ -1,3 +1,10 @@
+---v15.3.2
+- Fixed the media player in the pull-down panel and on the lock screen, which had stopped appearing and whose controls did nothing
+- Songs now cache fully in the background while they play (full songs only, on unmetered connections by default, off in Listen Together rooms), so replays start instantly
+- Playback now recovers from bad streams on its own: it skips a failing server for a while, retries without a signed token when needed, and shows a waiting state with a retry button when the network drops
+- Library: filter Albums and Playlists by downloaded, and sort Songs, Albums, Playlists and Artists by most played, last played or total listening time (unplayed always last)
+- New Wrapped in Settings: your year in music with top songs/artists/albums, listening age, longest sessions and total time, a shareable summary card, and a soundtrack of your top songs
+
 ---v15.3.1
 - Skip silence now only cuts silence at the very start and very end of a song instead of shortening quiet pauses inside it (podcast episodes still get their pauses shortened)
 - DJ mode no longer reorders across where auto-loaded songs begin at the queue's end: your queue and the added songs are set separately, and songs you add go before the added ones
