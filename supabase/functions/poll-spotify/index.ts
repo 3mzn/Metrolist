@@ -30,6 +30,7 @@ const EMBED_H = {
   Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   "Accept-Language": "en-US,en;q=0.9",
 };
+const FETCH_TIMEOUT_MS = 15000;
 const BACKFILL_CAP = 100;
 const TRACK_SPACING_MS = 300;
 const RESOLVE_DEADLINE_MS = 50_000;
@@ -60,15 +61,46 @@ const apiH = (token: string) => ({
   "Spotify-App-Version": "1.2.50",
 });
 
+// Spotify began refusing the embed scrape from datacenter egress (token-mint-failed
+// on every source). Try the same mint with alternate browser fingerprints before
+// giving up: the Firefox UA below is the one the :spotify Canvas client uses for
+// its anonymous token, today. Each attempt logs status/pattern only, never the token.
+const MINT_ATTEMPTS: { name: string; headers: Record<string, string> }[] = [
+  {
+    name: "embed-ua",
+    headers: {
+      "User-Agent": UA,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+    },
+  },
+  {
+    name: "embed-firefox",
+    headers: {
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      Referer: "https://open.spotify.com/",
+    },
+  },
+];
+
 async function mintToken(playlistId: string): Promise<string | null> {
-  try {
-    const r = await sfetch(`https://open.spotify.com/embed/playlist/${playlistId}`, { headers: EMBED_H });
-    if (!r.ok) return null;
-    const m = (await r.text()).match(/"accessToken":"([^"]{20,})"/);
-    return m ? m[1] : null;
-  } catch {
-    return null;
+  for (const attempt of MINT_ATTEMPTS) {
+    try {
+      const r = await sfetch(`https://open.spotify.com/embed/playlist/${playlistId}`, { headers: attempt.headers });
+      const body = await r.text();
+      const m = body.match(/"accessToken":"([^"]{20,})"/);
+      console.log(
+        `mintToken ${attempt.name}: status=${r.status} len=${body.length} ` +
+          `hasToken=${!!m} hasAccessTokenWord=${body.includes("accessToken")}`,
+      );
+      if (m) return m[1];
+    } catch (e) {
+      console.log(`mintToken ${attempt.name}: fetch failed ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
+  return null;
 }
 
 async function readUris(playlistId: string, token: string): Promise<{ uris: string[]; total: number; revision: string } | null> {
