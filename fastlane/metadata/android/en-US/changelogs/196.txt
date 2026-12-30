@@ -1,0 +1,1 @@
+Faster where it counts: songs start a touch sooner, signed-out and free accounts skip the slow token step, the hidden token page now switches itself off when idle, and fast scrolling on Home wastes less effort building rows you fly past.
