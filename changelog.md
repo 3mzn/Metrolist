@@ -1,3 +1,6 @@
+---v15.3.5
+- New audio engine: playback runs through one rebuilt pipeline for steadier, smoother sound across songs, mixes and previews
+
 ---v15.3.2
 - Fixed the media player in the pull-down panel and on the lock screen, which had stopped appearing and whose controls did nothing
 - Songs now cache fully in the background while they play (full songs only, on unmetered connections by default, off in Listen Together rooms), so replays start instantly
