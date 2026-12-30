@@ -70,10 +70,12 @@ import com.metrolist.music.constants.AccountNameKey
 import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.constants.InnerTubeAuthUserKey
 import com.metrolist.music.constants.InnerTubeCookieKey
+import com.metrolist.music.constants.MusicMembershipKey
 import com.metrolist.music.constants.VisitorDataKey
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.reportException
+import com.metrolist.music.utils.YTPlayerUtils
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -185,7 +187,7 @@ fun LoginScreen(
         YouTube.authUser = authData.authUser
 
         try {
-            val accountInfo = YouTube.accountInfo().getOrThrow()
+            val (accountInfo, membership) = YouTube.accountInfoAndMembership().getOrThrow()
             val saved =
                 withContext(Dispatchers.IO) {
                     context.safeDataStoreEdit { settings ->
@@ -196,6 +198,7 @@ fun LoginScreen(
                         settings[AccountNameKey] = accountInfo.name
                         settings[AccountEmailKey] = accountInfo.email.orEmpty()
                         settings[AccountChannelHandleKey] = accountInfo.channelHandle.orEmpty()
+                        settings[MusicMembershipKey] = YTPlayerUtils.musicMembershipPrefValue(membership)
                     }
                 }
             check(saved) { "Failed to persist account data" }

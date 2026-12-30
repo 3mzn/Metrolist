@@ -10,6 +10,7 @@ import android.net.Uri
 import androidx.media3.common.PlaybackException
 import com.metrolist.innertube.NewPipeExtractor
 import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.MusicMembership
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
 import com.metrolist.innertube.models.response.PlayerResponse
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.security.MessageDigest
 
 object YTPlayerUtils {
     private const val logTag = "YTPlayerUtils"
@@ -91,6 +93,30 @@ object YTPlayerUtils {
     @Volatile
     var disabledStreamClients: Set<String> = emptySet()
 
+    /**
+     * Stored "<session fingerprint>:<MusicMembership>" from the last account-menu read. Updated
+     * reactively by MusicService from the MusicMembershipKey preference; written by the account
+     * refresh points (HomeViewModel, LoginScreen) via [musicMembershipPrefValue].
+     */
+    @Volatile
+    var musicMembershipState: String? = null
+
+    /** Fingerprint of the current session identity, so a stored membership never leaks across accounts. */
+    fun sessionFingerprint(): String {
+        val raw = "${YouTube.dataSyncId.orEmpty()}|${YouTube.authUser}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    fun musicMembershipPrefValue(membership: MusicMembership): String = "${sessionFingerprint()}:${membership.name}"
+
+    /** The membership last read for this exact session; UNKNOWN (token path) for any other session. */
+    fun currentMusicMembership(): MusicMembership {
+        val stored = musicMembershipState ?: return MusicMembership.UNKNOWN
+        if (stored.substringBefore(':') != sessionFingerprint()) return MusicMembership.UNKNOWN
+        return MusicMembership.entries.firstOrNull { it.name == stored.substringAfter(':') } ?: MusicMembership.UNKNOWN
+    }
+
     // A stable video id used only to warm the local BotGuard token generator; the token is
     // discarded. PoToken generation is a local WebView computation (no YouTube /player call), so
     // this triggers no network request to YouTube for the video itself.
@@ -105,6 +131,12 @@ object YTPlayerUtils {
     suspend fun prewarmPoToken() {
         val sessionId = YouTube.visitorData ?: return
         if (!MAIN_CLIENT.useWebPoTokens) return
+        // Signed-out and known-free audio starts tokenless (see playerResponseForPlayback), so
+        // warming the token WebView would only spend startup memory (upstream #6784/#6790).
+        if (YouTube.cookie == null || currentMusicMembership() == MusicMembership.FREE) {
+            Timber.tag(TAG).d("PoToken prewarm skipped: playback starts tokenless for this session")
+            return
+        }
         runCatching {
             withContext(Dispatchers.IO) {
                 poTokenGenerator.getWebClientPoToken(POTOKEN_WARMUP_VIDEO_ID, sessionId)
@@ -154,11 +186,25 @@ object YTPlayerUtils {
         val signatureTimestamp = getSignatureTimestampOrNull(videoId)
         Timber.tag(logTag).d("Signature timestamp: ${signatureTimestamp.timestamp}")
 
+        // Upstream #6784/#6790: signed-out listeners, free accounts and LOW quality start on the
+        // tokenless clients (the anonymous visionOS/VR entries of the fallback list) instead of
+        // minting a PO token for WEB_REMIX first. Signed-in Premium (or unknown membership) keeps
+        // the token path, because the anonymous clients would take its higher bitrate away. The
+        // #7 tokenless recovery retry (skipPoToken) composes unchanged on top of this.
+        val membership = currentMusicMembership()
+        val startTokenless =
+            audioQuality == AudioQuality.LOW || !isLoggedIn || membership == MusicMembership.FREE
+        if (startTokenless && !skipPoToken) {
+            Timber.tag(logTag).d(
+                "Starting tokenless: signedIn=$isLoggedIn membership=$membership quality=$audioQuality",
+            )
+        }
+
         // Generate PoToken (skipped entirely for the tokenless recovery retry: when YouTube keeps
         // rejecting token-bearing streams, resolve through clients that need no token instead)
         var poToken: PoTokenResult? = null
         val sessionId = YouTube.visitorData
-        if (!skipPoToken && MAIN_CLIENT.useWebPoTokens && sessionId != null) {
+        if (!skipPoToken && !startTokenless && MAIN_CLIENT.useWebPoTokens && sessionId != null) {
             Timber.tag(logTag).d("Generating PoToken for WEB_REMIX with sessionId")
             try {
                 poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)

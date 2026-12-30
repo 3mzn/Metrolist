@@ -117,6 +117,7 @@ import com.metrolist.music.constants.StreamSourceAndroidVRKey
 import com.metrolist.music.constants.StreamSourceTVHTML5Key
 import com.metrolist.music.constants.StreamSourceVisionOSKey
 import com.metrolist.music.constants.StreamSourceWebCreatorKey
+import com.metrolist.music.constants.MusicMembershipKey
 import com.metrolist.music.constants.StreamSourceWebRemixKey
 import com.metrolist.music.constants.AutoplayKey
 import com.metrolist.music.constants.CrossfadeDurationKey
@@ -1487,6 +1488,15 @@ class MusicService :
                 }
                 .distinctUntilChanged()
                 .collect { YTPlayerUtils.disabledStreamClients = it }
+        }
+
+        // Membership read from the last account-menu refresh (upstream #6790); YTPlayerUtils
+        // matches its session fingerprint before trusting it.
+        scope.launch {
+            dataStore.data
+                .map { it[MusicMembershipKey] }
+                .distinctUntilChanged()
+                .collect { YTPlayerUtils.musicMembershipState = it }
         }
 
         if (startupPrefs!![PersistentQueueKey] ?: true) {
@@ -5214,7 +5224,8 @@ class MusicService :
     }
 
     private fun createDataSourceFactory(): DataSource.Factory {
-        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
+        val delegate =
+            ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
 
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
@@ -5375,6 +5386,44 @@ class MusicService :
                     .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
                     .withRequestHeaders(dataSpec.httpRequestHeaders + nonNullPlayback.streamHeaders)
             }
+        }
+        // WebM extractors read headers a byte at a time; group small reads through an 8 KiB
+        // buffer so each field is not its own cache/file read (upstream 1ab2a90e8). Large reads
+        // pass straight through, and each open discards unread bytes so seeks start at the
+        // requested position.
+        return DataSource.Factory { BufferedAudioDataSource(delegate.createDataSource()) }
+    }
+
+    private class BufferedAudioDataSource(
+        private val upstream: DataSource,
+    ) : DataSource by upstream {
+        private val bytes = ByteArray(8 * 1024)
+        private var position = 0
+        private var limit = 0
+
+        override fun open(dataSpec: DataSpec): Long {
+            position = 0
+            limit = 0
+            return upstream.open(dataSpec)
+        }
+
+        override fun read(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ): Int {
+            if (length == 0) return 0
+            if (position == limit) {
+                if (length >= bytes.size) return upstream.read(buffer, offset, length)
+                val count = upstream.read(bytes, 0, bytes.size)
+                if (count == C.RESULT_END_OF_INPUT) return count
+                position = 0
+                limit = count
+            }
+            val count = minOf(length, limit - position)
+            bytes.copyInto(buffer, offset, position, position + count)
+            position += count
+            return count
         }
     }
 

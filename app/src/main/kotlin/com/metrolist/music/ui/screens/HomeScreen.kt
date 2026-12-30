@@ -37,7 +37,9 @@ import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -171,6 +173,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Density
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -642,6 +650,67 @@ fun DailyDiscoverCard(
     }
 }
 
+/**
+ * Scroll-aware cache window for the Home list (upstream 8847f7386, #6081). Fork pagination runs
+ * off a snapshotFlow instead of this connection, so it only observes scrolling: during a fling it
+ * stops building new carousels ahead and releases the shelves behind as the distance grows, while
+ * a quick reversal retains exactly the shelves that were crossed.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class HomeScrollConnection : NestedScrollConnection,
+    LazyLayoutCacheWindow {
+    // Set right after the list state is created with this connection as its cache window
+    // (the state constructor needs the window first, so it cannot be a constructor arg).
+    var listState: LazyListState? = null
+
+    private var distance = 0f
+    private var returnDistance = 0f
+    private var lastIndex = 0
+    private var lastOffset = 0
+
+    fun reset() {
+        distance = 0f
+        returnDistance = 0f
+        lastIndex = 0
+        lastOffset = 0
+    }
+
+    override fun onPreScroll(
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset {
+        // A programmatic jump bypasses nested scrolling and clears the list's cache.
+        val state = listState
+        if (state != null && (state.firstVisibleItemIndex != lastIndex || state.firstVisibleItemScrollOffset != lastOffset)) {
+            distance = 0f
+        }
+        returnDistance = if (available.y * distance < 0f) abs(distance) else 0f
+        return Offset.Zero
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset {
+        distance = if (consumed.y * distance < 0f) consumed.y else distance + consumed.y
+        listState?.let {
+            lastIndex = it.firstVisibleItemIndex
+            lastOffset = it.firstVisibleItemScrollOffset
+        }
+        return Offset.Zero
+    }
+
+    // On reversal, retain only the shelves we crossed. Avoid building new carousels during a fling.
+    override fun Density.calculateAheadWindow(viewport: Int): Int = minOf(returnDistance.toInt(), calculateBehindWindow(viewport))
+
+    override fun Density.calculateBehindWindow(viewport: Int): Int {
+        // Keep one fling for a quick reversal, then release those shelves as the scroll continues.
+        val window = viewport * 4
+        return (window * 2 - abs(distance).toInt()).coerceIn(0, window)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HomeScreen(
@@ -747,7 +816,11 @@ fun HomeScreen(
     // Track randomization job
     var randomizeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    val lazylistState = rememberLazyListState()
+    val homeScrollConnection = remember { HomeScrollConnection() }
+    val lazylistState = rememberLazyListState(cacheWindow = homeScrollConnection)
+    homeScrollConnection.listState = lazylistState
+    // Fresh scroll history per feed (chip switch / refresh), like upstream's remember keys.
+    LaunchedEffect(selectedChip, isRefreshing) { homeScrollConnection.reset() }
     val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
     val currentGridHeight = if (gridItemSize == GridItemSize.BIG) GridThumbnailHeight else SmallGridThumbnailHeight
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -1167,6 +1240,7 @@ fun HomeScreen(
 
             LazyColumn(
                 state = lazylistState,
+                modifier = Modifier.nestedScroll(homeScrollConnection),
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {
                 item {

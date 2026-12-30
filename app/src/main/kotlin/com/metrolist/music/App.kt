@@ -192,7 +192,9 @@ class App :
         }
 
         if (BuildConfig.UPDATER_AVAILABLE) {
-            AppUpdateNotifier.createChannel(this)
+            // Channel creation is a binder call; keep it off the startup main thread
+            // (upstream 07c3cc8ed). The FCM-arrival path creates the channel before posting anyway.
+            appUpdateScope.launch { AppUpdateNotifier.createChannel(this@App) }
             applicationScope.launch {
                 runCatching {
                     FirebaseMessaging.getInstance().subscribeToTopic(currentFlavorUpdateTopic())
@@ -530,6 +532,7 @@ class App :
                 settings.remove(AccountNameKey)
                 settings.remove(AccountEmailKey)
                 settings.remove(AccountChannelHandleKey)
+                settings.remove(MusicMembershipKey)
             }
             if (!cleared) {
                 Timber.e("forgetAccount: Failed to clear DataStore preferences — proceeding with in-memory cleanup only")

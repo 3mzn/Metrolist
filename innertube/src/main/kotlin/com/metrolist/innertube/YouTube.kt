@@ -1,6 +1,8 @@
 package com.metrolist.innertube
 
 import com.metrolist.innertube.models.AccountInfo
+import com.metrolist.innertube.models.MusicMembership
+import com.metrolist.innertube.models.parseMusicMembership
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.ArtistItem
@@ -92,6 +94,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -3639,16 +3642,35 @@ object YouTube {
             checkNotNull(innerTube.fetchFreshVisitorData()) { "YouTube did not return visitor data" }
         }
 
-    suspend fun accountInfo(): Result<AccountInfo> =
+    // Mirrors the Ktor client Json config in InnerTube.createClient, for decoding the raw
+    // account-menu body fetched for the membership read.
+    private val accountMenuJson =
+        Json {
+            ignoreUnknownKeys = true
+            explicitNulls = false
+            encodeDefaults = true
+        }
+
+    suspend fun accountInfo(): Result<AccountInfo> = accountInfoAndMembership().map { it.first }
+
+    /**
+     * Account info plus the Music membership from the same account-menu response (one fetch).
+     * The membership decides whether playback may start without a PO token (upstream #6790);
+     * a malformed menu degrades to UNKNOWN (token path) instead of failing the account read.
+     */
+    suspend fun accountInfoAndMembership(): Result<Pair<AccountInfo, MusicMembership>> =
         runCatching {
-            innerTube
-                .accountMenu(WEB_REMIX)
-                .body<AccountMenuResponse>()
-                .actions[0]
-                .openPopupAction.popup.multiPageMenuRenderer
-                .header
-                ?.activeAccountHeaderRenderer
-                ?.toAccountInfo()!!
+            val raw = innerTube.accountMenu(WEB_REMIX).bodyAsText()
+            val info =
+                accountMenuJson
+                    .decodeFromString<AccountMenuResponse>(raw)
+                    .actions[0]
+                    .openPopupAction.popup.multiPageMenuRenderer
+                    .header
+                    ?.activeAccountHeaderRenderer
+                    ?.toAccountInfo()!!
+            val membership = runCatching { parseMusicMembership(raw) }.getOrDefault(MusicMembership.UNKNOWN)
+            info to membership
         }
 
     suspend fun accountsList(): Result<List<YouTubeAccount>> =

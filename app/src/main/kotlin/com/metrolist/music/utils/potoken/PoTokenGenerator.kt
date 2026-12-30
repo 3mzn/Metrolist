@@ -2,8 +2,13 @@ package com.metrolist.music.utils.potoken
 
 import android.webkit.CookieManager
 import com.metrolist.music.utils.cipher.CipherDeobfuscator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,8 +27,18 @@ class PoTokenGenerator {
     private var webPoTokenStreamingPot: String? = null
     private var webPoTokenGenerator: PoTokenWebView? = null
 
+    // The token WebView is process-heavy; release it after a stretch without token use instead of
+    // holding it for the life of the process (upstream eda11367b: 60s -> 6min idle timeout).
+    // The next token request recreates it lazily. Process-lifetime scope: this generator is a
+    // singleton held by YTPlayerUtils and never shut down.
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var idleCloseJob: Job? = null
+
     fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? =
         runPoTokenGuarded { getWebClientPoToken(videoId, sessionId, forceRecreate = false) }
+            ?.also { scheduleIdleClose() }
 
     /**
      * Session-level player-request PoToken WITHOUT minting a per-video token.
@@ -36,6 +51,7 @@ class PoTokenGenerator {
      */
     fun getSessionPoToken(sessionId: String): String? =
         runPoTokenGuarded { ensureSessionGenerator(sessionId, forceRecreate = false).second }
+            ?.also { scheduleIdleClose() }
 
     /**
      * Shared blocking/timeout/cleanup wrapper for the public entry points. Behavior is the
@@ -44,6 +60,8 @@ class PoTokenGenerator {
      * anything else (e.g. [PoTokenException]).
      */
     private fun <T : Any> runPoTokenGuarded(action: suspend () -> T): T? {
+        // A fresh request supersedes any pending idle release.
+        idleCloseJob?.cancel()
         Timber.tag(TAG).d("runPoTokenGuarded called")
         Timber.tag(TAG).d("WebView state: supported=$webViewSupported, badImpl=$webViewBadImpl")
         if (!webViewSupported || webViewBadImpl) {
@@ -92,11 +110,41 @@ class PoTokenGenerator {
         }
     }
 
+    /**
+     * (Re)arms the idle release after a successful token use. The captured instance check keeps a
+     * stale timer from closing a generator that a newer request recreated in the meantime; a close
+     * that lands mid-generation fails that mint and the existing recreate-retry path covers it.
+     */
+    private fun scheduleIdleClose() {
+        idleCloseJob?.cancel()
+        val captured =
+            runBlocking {
+                webPoTokenGenLock.withLock { webPoTokenGenerator }
+            } ?: return
+        idleCloseJob =
+            idleScope.launch {
+                delay(IDLE_CLOSE_MS)
+                webPoTokenGenLock.withLock {
+                    if (webPoTokenGenerator === captured) {
+                        Timber.tag(TAG).d("Releasing idle PoToken WebView after ${IDLE_CLOSE_MS}ms without use")
+                        withContext(Dispatchers.Main) { captured.close() }
+                        webPoTokenGenerator = null
+                        webPoTokenStreamingPot = null
+                        webPoTokenSessionId = null
+                    }
+                }
+            }
+    }
+
     private companion object {
         // Healthy cold-start (WebView spin-up + botguard JS + token gen) is ~2–5s in practice;
         // 8s leaves slack for a slow device without making the user wait too long before the
         // fallback chain (ANDROID_VR, etc.) takes over when the WebView hangs.
         const val POTOKEN_TIMEOUT_MS = 8_000L
+
+        // Long enough that back-to-back songs never pay a respawn between tracks, short enough
+        // that a backgrounded app does not hold the WebView for hours.
+        const val IDLE_CLOSE_MS = 6 * 60_000L
     }
 
     /**

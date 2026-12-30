@@ -28,6 +28,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.HideYoutubeShortsKey
 import com.metrolist.music.constants.InnerTubeCookieKey
+import com.metrolist.music.constants.MusicMembershipKey
 import com.metrolist.music.constants.QuickPicks
 import com.metrolist.music.constants.QuickPicksKey
 import com.metrolist.music.db.MusicDatabase
@@ -39,6 +40,7 @@ import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.SimilarRecommendation
 import com.metrolist.music.utils.SyncUtils
+import com.metrolist.music.utils.YTPlayerUtils
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import com.metrolist.music.utils.get
@@ -717,11 +719,23 @@ class HomeViewModel @Inject constructor(
                         if (cookie != null && cookie.isNotEmpty()) {
                             YouTube.cookie = cookie
 
-                            YouTube.accountInfo().onSuccess { info ->
+                            val accountResult = YouTube.accountInfoAndMembership()
+                            if (accountResult.isSuccess) {
+                                val (info, membership) = accountResult.getOrThrow()
                                 accountName.value = info.name
                                 accountImageUrl.value = info.thumbnailUrl
-                            }.onFailure {
-                                reportException(it)
+                                // Persist the menu-read membership for tokenless-start decisions
+                                // (upstream #6790); fingerprint-checked in YTPlayerUtils. Write only
+                                // on change: this collector re-runs on every DataStore emission, so
+                                // an unconditional write would retrigger itself forever.
+                                val prefValue = YTPlayerUtils.musicMembershipPrefValue(membership)
+                                if (context.dataStore.data.first()[MusicMembershipKey] != prefValue) {
+                                    context.safeDataStoreEdit { settings ->
+                                        settings[MusicMembershipKey] = prefValue
+                                    }
+                                }
+                            } else {
+                                reportException(accountResult.exceptionOrNull()!!)
                             }
                         } else {
                             accountName.value = "Guest"

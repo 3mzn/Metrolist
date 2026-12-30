@@ -16,6 +16,9 @@ Status markers: not in fork / approx (fork has its own or older version).
 7. **#43 Improved widgets** (new widgets as extras / update existing;
    partner widget untouched)
 8. **#45 Podcast upgrades**
+9. **#50 Performance bundle (easy + medium ports)** — small upstream perf
+   commits cherry-picked/adapted; see plan file section. Independent of
+   feature ports; can land any time.
 
 Dropped / deferred decisions:
 
@@ -75,3 +78,4 @@ Dropped / deferred decisions:
 47. Unified in-app update prompt (13.7); nightly opt-in, root/Shizuku install (14.1) — fork has own updater
 48. Refresh-rate selection, density presets, predictive-back everywhere (14.x) — not in fork
 49. Desktop-only and iOS-only features — N/A for fork
+50. **[queue]** Performance bundle: token idle timeout (`eda11367b`), startup/rebuffer thresholds (`2c28bb909`), deferred artwork normalization (`bf49f6fd0`), startup sync-work reduction (`07c3cc8ed`), buffered extractor reads (`1ab2a90e8`), cached-song counterpart skip (`016a9f11d`), legacy-audio byte-read avoidance (`5e576fee1`), signed-out PO-token skip (`e817ad261`), free-account PO-token skip (`cb7bfa91b`), carousel prefetch limit (`8847f7386`), recomposition/repaint stop (`73aa21a0c`) — not in fork; easy/medium ports only, big UI/Home/playback rewrites deferred
