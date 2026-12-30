@@ -1,3 +1,6 @@
+---v15.3.6
+- more fixes to audio
+
 ---v15.3.5
 - New audio engine: playback runs through one rebuilt pipeline for steadier, smoother sound across songs, mixes and previews
 
