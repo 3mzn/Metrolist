@@ -292,6 +292,19 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".services.NowPlayingBridgeService"
+            android:exported="true"
+            android:label="@string/now_playing_bridge_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/nowplaying_accessibility" />
+        </service>
+
         <!--
             Live wallpaper probe (SPEC_HOME_WALLPAPER_RINGS.md, Phase 1).
             BIND_WALLPAPER is mandatory: it stops other apps binding this service.

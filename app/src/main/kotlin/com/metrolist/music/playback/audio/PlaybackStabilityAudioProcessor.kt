@@ -3,13 +3,16 @@ package com.metrolist.music.playback.audio
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.metrolist.music.services.NowPlayingBridge
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.random.Random
 
 @UnstableApi
 @Suppress("DEPRECATION")
-class PlaybackStabilityAudioProcessor : AudioProcessor {
+class PlaybackStabilityAudioProcessor(
+    private val bypassProcessing: Boolean = false,
+) : AudioProcessor {
 
     private var sampleRate = 0
     private var channelCount = 0
@@ -66,6 +69,14 @@ class PlaybackStabilityAudioProcessor : AudioProcessor {
         if (inputSize == 0) return
 
         val out = replaceOutputBuffer(inputSize)
+        if (bypassProcessing || NowPlayingBridge.active) {
+            out.put(inputBuffer)
+            out.flip()
+            framesLeft = 0
+            mode = MODE_PASS
+            holdCount = 0
+            return
+        }
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
 

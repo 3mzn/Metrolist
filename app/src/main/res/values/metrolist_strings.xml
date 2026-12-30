@@ -1114,6 +1114,8 @@
     <string name="song_dropdown_more_results">Keep typing to narrow results (%d more)</string>
 
     <!-- Player and Audio Settings -->
+    <string name="now_playing_bridge_label">Now Playing Bridge</string>
+    <string name="now_playing_bridge_description">Metrolist Now Playing Bridge — keeps playback in sync and detects the currently playing track.</string>
     <string name="autoplay">Autoplay</string>
     <string name="autoplay_desc">Automatically play the next song when the current one ends</string>
 

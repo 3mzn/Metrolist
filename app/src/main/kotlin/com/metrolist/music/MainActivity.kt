@@ -357,6 +357,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         runCatching { playerConnection?.service?.mixAppVisible = true }
+        com.metrolist.music.services.NowPlayingBridge.refresh(this)
     }
 
     override fun onPause() {

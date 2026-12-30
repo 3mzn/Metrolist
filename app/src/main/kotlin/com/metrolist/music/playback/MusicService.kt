@@ -255,6 +255,8 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
+import com.metrolist.music.services.DeviceGuard
+import com.metrolist.music.services.NowPlayingBridge
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
@@ -818,6 +820,7 @@ class MusicService :
         super.onCreate()
         isRunning = true
         shutdownDeferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+        NowPlayingBridge.refresh(this)
 
         setListener(
             object : MediaSessionService.Listener {
@@ -1608,6 +1611,7 @@ class MusicService :
         scope.launch {
             while (isActive) {
                 delay(1000)
+                NowPlayingBridge.refresh(this@MusicService)
                 // Skip social playback tracking during Listen Together sessions to avoid conflicts
                 if (!listenTogetherManager.isInRoom) {
                     playbackProgressTracker.trackProgress(player, scope, currentPlaylistId)
@@ -5495,7 +5499,9 @@ class MusicService :
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink {
-            val stabilityProcessor = PlaybackStabilityAudioProcessor()
+            val stabilityProcessor = PlaybackStabilityAudioProcessor(
+                bypassProcessing = DeviceGuard.isProtectedDevice(context),
+            )
             val builder = DefaultAudioSink
                 .Builder(this@MusicService)
                 // Custom EQ and the silence detector only accept PCM16; keep the sink there.
