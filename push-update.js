@@ -231,6 +231,26 @@ async function main() {
   if (githubUrl) {
     apkUrl = githubUrl;
     console.log(`\nUsing GitHub-hosted APK (skipping Supabase): ${apkUrl}`);
+
+    // Publish latest-foss.json as a release asset so the app's startup check
+    // can read it from GitHub instead of Supabase Storage.
+    const latestData = {
+      latestVersionCode: versionCode,
+      latestVersionName: versionName,
+      apkUrl,
+      apkSha256: sha256,
+      releaseNotesUrl: "",
+    };
+    const latestTmp = path.join(__dirname, "latest-foss.json.tmp");
+    fs.writeFileSync(latestTmp, JSON.stringify(latestData, null, 2));
+    try {
+      const tag = `v${versionName}`;
+      console.log(`Uploading latest-foss.json to GitHub release ${tag}...`);
+      execSync(`gh release upload ${tag} "${latestTmp}" --clobber`, { stdio: "inherit" });
+      console.log(`  ✓ Updated latest-foss.json on GitHub release ${tag}`);
+    } finally {
+      fs.rmSync(latestTmp, { force: true });
+    }
   } else {
     const supabaseKey = getSupabaseKey();
     const storagePath = `${versionCode}/app-foss-release.apk`;

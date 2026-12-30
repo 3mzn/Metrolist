@@ -77,7 +77,7 @@ object AppUpdateNotifier {
         val latestName = data["latestVersionName"] ?: latestCodeStr
 
         val host = try { Uri.parse(apkUrl).host } catch (_: Exception) { null }
-        if (host == null || !(host == "github.com" || host.endsWith(".githubusercontent.com") || host == "teeafutbybbywitdahpr.supabase.co")) {
+        if (host == null || !(host == "github.com" || host.endsWith(".githubusercontent.com"))) {
             Timber.tag(TAG).w("Host pin failed for $apkUrl host=$host")
             return
         }
@@ -344,10 +344,28 @@ object AppUpdateNotifier {
         if (!BuildConfig.UPDATER_AVAILABLE) return
         val latest = try {
             withContext(Dispatchers.IO) {
-                val url = "${BuildConfig.SUPABASE_URL}/storage/v1/object/public/releases/latest-${BuildConfig.FLAVOR}.json"
+                // latest-foss.json is published as a GitHub release asset by push-update.js.
                 val client = OkHttpClient.Builder().build()
-                val request = Request.Builder().url(url).get().header("User-Agent", "Metrolist-Updater").build()
-                client.newCall(request).execute().use { resp ->
+                val metaRequest =
+                    Request.Builder()
+                        .url("https://api.github.com/repos/3mzn/Metrolist/releases/latest")
+                        .header("User-Agent", "Metrolist-Updater")
+                        .build()
+                val metaBody =
+                    client.newCall(metaRequest).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withContext null
+                        resp.body?.string() ?: return@withContext null
+                    }
+                val meta = org.json.JSONObject(metaBody)
+                val assetUrl =
+                    meta.optJSONArray("assets")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i) }
+                            .firstOrNull { it.optString("name") == "latest-foss.json" }
+                            ?.optString("browser_download_url", "")
+                    } ?: return@withContext null
+                if (assetUrl.isBlank()) return@withContext null
+                val assetRequest = Request.Builder().url(assetUrl).header("User-Agent", "Metrolist-Updater").build()
+                client.newCall(assetRequest).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body?.string() ?: return@withContext null
                     org.json.JSONObject(body)
