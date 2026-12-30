@@ -115,11 +115,7 @@ fun Player.setOffloadEnabled(enabled: Boolean) {
             TrackSelectionParameters.AudioOffloadPreferences
                 .Builder()
                 .setAudioOffloadMode(
-                    if (enabled) {
-                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                    } else {
-                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-                    }
+                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
                 )
                 .build()
         ).build()

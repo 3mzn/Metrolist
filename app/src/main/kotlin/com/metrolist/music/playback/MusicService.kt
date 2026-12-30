@@ -246,6 +246,7 @@ import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.alarm.MusicAlarmScheduler
 import com.metrolist.music.playback.alarm.MusicAlarmStore
+import com.metrolist.music.playback.audio.PlaybackStabilityAudioProcessor
 import com.metrolist.music.playback.audio.SilenceDetectorAudioProcessor
 import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queues.ListQueue
@@ -5494,6 +5495,7 @@ class MusicService :
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink {
+            val stabilityProcessor = PlaybackStabilityAudioProcessor()
             val builder = DefaultAudioSink
                 .Builder(this@MusicService)
                 // Custom EQ and the silence detector only accept PCM16; keep the sink there.
@@ -5504,7 +5506,7 @@ class MusicService :
                 // skipping or Sonic in the tail's chain (Prism's setAudioProcessors shape).
                 builder
                     .setAudioProcessors(
-                        listOfNotNull<AudioProcessor>(shiftProcessor, fxProcessor, eqProcessor, normalizationProcessor)
+                        listOfNotNull<AudioProcessor>(shiftProcessor, fxProcessor, eqProcessor, normalizationProcessor, stabilityProcessor)
                             .toTypedArray(),
                     )
                     .build()
@@ -5515,7 +5517,7 @@ class MusicService :
                 // EQ before normalization so its limiter catches EQ boosts.
                 val innerChain =
                     DefaultAudioSink.DefaultAudioProcessorChain(
-                        listOfNotNull<AudioProcessor>(soundProbe, edgeSilenceProcessor, fxProcessor, eqProcessor, normalizationProcessor, silenceProcessor)
+                        listOfNotNull<AudioProcessor>(soundProbe, edgeSilenceProcessor, fxProcessor, eqProcessor, normalizationProcessor, silenceProcessor, stabilityProcessor)
                             .toTypedArray(),
                         SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
                         SonicAudioProcessor(),
