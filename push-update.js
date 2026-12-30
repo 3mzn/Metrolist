@@ -246,7 +246,22 @@ async function main() {
     try {
       const tag = `v${versionName}`;
       console.log(`Uploading latest-foss.json to GitHub release ${tag}...`);
-      execSync(`gh release upload ${tag} "${latestTmp}" --clobber`, { stdio: "inherit" });
+      // Upload via the API directly: `gh release upload` of a .tmp path lands the asset under
+      // the wrong name, and assets it uploads to an existing release can 404 at their public
+      // download URL. Delete any existing copy first so re-runs replace cleanly.
+      const repo = "3mzn/Metrolist";
+      const releaseId = execSync(`gh api repos/${repo}/releases/tags/${tag} --jq .id`, { encoding: "utf8" }).trim();
+      const existingAssetId = execSync(
+        `gh api repos/${repo}/releases/tags/${tag} --jq '.assets[] | select(.name=="latest-foss.json") | .id'`,
+        { encoding: "utf8" },
+      ).trim();
+      if (existingAssetId) {
+        execSync(`gh api --method DELETE repos/${repo}/releases/assets/${existingAssetId}`);
+      }
+      execSync(
+        `gh api --method POST -H "Content-Type: application/json" --input "${latestTmp}" "https://uploads.github.com/repos/${repo}/releases/${releaseId}/assets?name=latest-foss.json"`,
+        { stdio: "inherit" },
+      );
       console.log(`  ✓ Updated latest-foss.json on GitHub release ${tag}`);
     } finally {
       fs.rmSync(latestTmp, { force: true });
