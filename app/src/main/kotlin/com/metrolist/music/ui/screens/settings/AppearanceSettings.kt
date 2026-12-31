@@ -15,6 +15,7 @@ import com.metrolist.music.constants.HomeRingStrobeEnabledKey
 import com.metrolist.music.constants.HomeRingStrobeIntensityKey
 import com.metrolist.music.constants.HomeRingStrobeRefractoryKey
 import com.metrolist.music.constants.HomeRingStrokeRingsKey
+import com.metrolist.music.ui.player.BeatStreamer
 import com.metrolist.music.ui.player.CoverBassPulse
 import com.metrolist.music.wallpaper.HomeRingSettings
 import com.metrolist.music.wallpaper.MetrolistWallpaperService
@@ -52,6 +53,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -113,6 +118,9 @@ import com.metrolist.music.constants.MiniPlayerBorderGlowKey
 import com.metrolist.music.constants.MiniPlayerBorderHotspotKey
 import com.metrolist.music.constants.CoverPulseIntensity
 import com.metrolist.music.constants.PlayerCoverPulseIntensityKey
+import com.metrolist.music.constants.BeatStreamEnabledKey
+import com.metrolist.music.constants.BeatStreamHostKey
+import com.metrolist.music.constants.BeatStreamPortKey
 import com.metrolist.music.constants.PlayerCoverPulseKey
 import com.metrolist.music.constants.PlayerBackgroundStyle
 import com.metrolist.music.constants.PlayerBackgroundStyleKey
@@ -287,6 +295,25 @@ fun AppearanceSettings(
         )
     var showPulseIntensityDialog by rememberSaveable { mutableStateOf(false) }
 
+    // Beat streaming: relay CoverBassPulse outputs to a Linux beatbridge over Wi-Fi UDP.
+    val (beatStreamEnabled, onBeatStreamEnabledChange) =
+        rememberPreference(
+            BeatStreamEnabledKey,
+            defaultValue = false,
+        )
+    val (beatStreamHost, onBeatStreamHostChange) =
+        rememberPreference(
+            BeatStreamHostKey,
+            defaultValue = "",
+        )
+    val (beatStreamPort, onBeatStreamPortChange) =
+        rememberPreference(
+            BeatStreamPortKey,
+            defaultValue = BeatStreamer.DEFAULT_PORT,
+        )
+    var showBeatStreamHostDialog by rememberSaveable { mutableStateOf(false) }
+    var showBeatStreamPortDialog by rememberSaveable { mutableStateOf(false) }
+
     // SPEC_COVER_PULSE: runtime RECORD_AUDIO request fired when the pulse
     // toggle is flipped ON. Denied = silent static (Thumbnail pre-checks the
     // grant before driving the Visualizer; re-flipping the toggle re-asks).
@@ -301,6 +328,20 @@ fun AppearanceSettings(
             PackageManager.PERMISSION_GRANTED
         ) {
             pulsePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Beat streaming drives the same Visualizer as the cover pulse, so enabling it must
+    // request RECORD_AUDIO too (streaming with no capture would send nothing, silently).
+    val onBeatStreamToggle: (Boolean) -> Unit = { enabled ->
+        onBeatStreamEnabledChange(enabled)
+        if (enabled) {
+            if (ContextCompat.checkSelfPermission(iconContext, Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                pulsePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            showBeatStreamHostDialog = true
         }
     }
 
@@ -1132,6 +1173,62 @@ fun AppearanceSettings(
 
     // SPEC_COVER_PULSE Phase 1: Low/Med/High intensity via slider dialog
     // (mirrors the swipe-sensitivity slider dialog pattern).
+    if (showBeatStreamHostDialog || showBeatStreamPortDialog) {
+        val editingHost = showBeatStreamHostDialog
+        var tempValue by rememberSaveable(editingHost) {
+            mutableStateOf(if (editingHost) beatStreamHost else beatStreamPort.toString())
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                if (editingHost) showBeatStreamHostDialog = false else showBeatStreamPortDialog = false
+            },
+            title = {
+                Text(
+                    stringResource(
+                        if (editingHost) R.string.beat_stream_host else R.string.beat_stream_port,
+                    ),
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = tempValue,
+                    onValueChange = { tempValue = it },
+                    singleLine = true,
+                    keyboardOptions =
+                        KeyboardOptions(
+                            keyboardType = if (editingHost) KeyboardType.Text else KeyboardType.Number,
+                        ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (editingHost) {
+                            onBeatStreamHostChange(tempValue.trim())
+                            showBeatStreamHostDialog = false
+                            showBeatStreamPortDialog = true
+                        } else {
+                            tempValue.toIntOrNull()?.let { onBeatStreamPortChange(it.coerceIn(1, 65535)) }
+                            showBeatStreamPortDialog = false
+                        }
+                    },
+                ) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (editingHost) showBeatStreamHostDialog = false else showBeatStreamPortDialog = false
+                    },
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
     if (showPulseIntensityDialog) {
         var tempIntensity by remember { mutableFloatStateOf(pulseIntensity.ordinal.toFloat()) }
 
@@ -2035,6 +2132,32 @@ fun AppearanceSettings(
                             )
                         },
                         onClick = { showPulseIntensityDialog = true },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_stream_title)) },
+                        description = { Text(stringResource(R.string.beat_stream_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = beatStreamEnabled,
+                                onCheckedChange = onBeatStreamToggle,
+                            )
+                        },
+                        onClick = { onBeatStreamToggle(!beatStreamEnabled) },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_stream_host)) },
+                        description = {
+                            Text(
+                                if (beatStreamEnabled) {
+                                    beatStreamHost.ifEmpty { "—" } + ":" + beatStreamPort.toString()
+                                } else {
+                                    stringResource(R.string.beat_stream_desc)
+                                },
+                            )
+                        },
+                        onClick = { showBeatStreamHostDialog = true },
                     ),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),

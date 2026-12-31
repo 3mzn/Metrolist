@@ -154,6 +154,10 @@
     <string name="player_cover_pulse_low">Low</string>
     <string name="player_cover_pulse_medium">Medium</string>
     <string name="player_cover_pulse_high">High</string>
+    <string name="beat_stream_title">Stream beat signals over Wi-Fi</string>
+    <string name="beat_stream_desc">Send bass/kick/snare signals to a computer for LED lights</string>
+    <string name="beat_stream_host">LED bridge address</string>
+    <string name="beat_stream_port">LED bridge port</string>
     <string name="new_mini_player_design">New mini-player design</string>
     <string name="player_background_blur">Blur</string>
     <string name="player_buttons_style">Player button colors</string>

@@ -117,7 +117,11 @@ import com.metrolist.music.constants.StreamSourceAndroidVRKey
 import com.metrolist.music.constants.StreamSourceTVHTML5Key
 import com.metrolist.music.constants.StreamSourceVisionOSKey
 import com.metrolist.music.constants.StreamSourceWebCreatorKey
+import com.metrolist.music.constants.BeatStreamEnabledKey
+import com.metrolist.music.constants.BeatStreamHostKey
+import com.metrolist.music.constants.BeatStreamPortKey
 import com.metrolist.music.constants.MusicMembershipKey
+import com.metrolist.music.ui.player.BeatStreamer
 import com.metrolist.music.constants.StreamSourceWebRemixKey
 import com.metrolist.music.constants.AutoplayKey
 import com.metrolist.music.constants.CrossfadeDurationKey
@@ -1501,6 +1505,20 @@ class MusicService :
                 .map { it[MusicMembershipKey] }
                 .distinctUntilChanged()
                 .collect { YTPlayerUtils.musicMembershipState = it }
+        }
+
+        // Beat-stream relay config (CoverBassPulse outputs -> Linux beatbridge over UDP).
+        scope.launch {
+            dataStore.data
+                .map {
+                    Triple(
+                        it[BeatStreamEnabledKey] ?: false,
+                        it[BeatStreamHostKey],
+                        it[BeatStreamPortKey] ?: BeatStreamer.DEFAULT_PORT,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (enabled, host, port) -> BeatStreamer.configure(enabled, host, port) }
         }
 
         if (startupPrefs!![PersistentQueueKey] ?: true) {

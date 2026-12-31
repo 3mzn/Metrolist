@@ -1,0 +1,1 @@
+New: optional beat-signal streaming. Turn it on in Appearance settings and Metrolist will send its bass/kick/snare signals over Wi-Fi to a small bridge program for LED lights that react to the music.

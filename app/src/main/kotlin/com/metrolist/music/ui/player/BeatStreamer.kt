@@ -1,0 +1,135 @@
+package com.metrolist.music.ui.player
+
+import timber.log.Timber
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Streams the [CoverBassPulse] detector outputs to a Linux forwarder ("beatbridge") over
+ * Wi-Fi UDP, one packet per FFT capture (~20 Hz as captures arrive).
+ *
+ * This is a pure relay: it adds no detection of its own. [sendCapture] is called from
+ * `CoverBassPulse.onFft` with the exact values the cover pulse and wallpaper snare strobe
+ * already computed from the same capture, so the far end sees identical numbers and timing.
+ *
+ * Packet layout (24 bytes, little-endian) — the contract with beatbridge / the ESP agent:
+ * ```
+ * offset 0   u16  magic 0x4D42 ("MB")
+ * offset 2   u16  flags (bit 0: stillCapturing)
+ * offset 4   u32  seq (capture counter; gaps = dropped packets)
+ * offset 8   f32 bass   CoverBassPulse.smoothedBass  0..1
+ * offset 12  f32 kick   CoverBassPulse.kickEnv       0..1
+ * offset 16  f32 onset  CoverBassPulse.onsetEnv      0..1 (1 on kick crossing, ~200ms decay)
+ * offset 20  f32 snare  CoverBassPulse.snareEnv      0..1 (1 on snare hit, ~200ms decay)
+ * ```
+ */
+object BeatStreamer {
+    private const val TAG = "BeatStreamer"
+    const val MAGIC: Int = 0x4D42
+    const val PACKET_SIZE = 24
+    const val DEFAULT_PORT = 9876
+
+    @Volatile
+    var enabled: Boolean = false
+
+    @Volatile
+    var host: String? = null
+
+    @Volatile
+    var port: Int = DEFAULT_PORT
+
+    @Volatile
+    private var socket: DatagramSocket? = null
+
+    // Resolved once per configure() call: doing InetAddress.getByName on the capture thread
+    // per packet would pay a cached-DNS lookup (~ms, worse on a miss) 20x/sec for nothing.
+    @Volatile
+    private var targetAddress: InetAddress? = null
+
+    // After two consecutive failures we stop trying until the next successful reconfiguration
+    // (host/port change or toggle cycle): a typo'd address must not spam the capture thread.
+    @Volatile
+    private var failureCount = 0
+
+    @Volatile
+    private var dead = false
+
+    private val buffer = ByteArray(PACKET_SIZE)
+    private val byteBuffer = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN)
+    private var seq = 0u
+
+    /** Applies the current preference values. Call on any settings change. */
+    @Synchronized
+    fun configure(enabled: Boolean, host: String?, port: Int) {
+        this.enabled = enabled
+        this.host = host?.trim()?.takeIf { it.isNotEmpty() }
+        this.port = port.coerceIn(1, 65535)
+        failureCount = 0
+        dead = false
+        // Resolve off the capture thread (configure runs on the service collector). A bad
+        // hostname resolves to null here and simply never sends — log once, no crash.
+        targetAddress =
+            this.host?.let {
+                runCatching { InetAddress.getByName(it) }
+                    .onFailure { t -> Timber.tag(TAG).w(t, "Beat stream host unresolved: $it") }
+                    .getOrNull()
+            }
+        if (!enabled || this.host == null) {
+            closeSocket()
+        }
+    }
+
+    /**
+     * Sends one capture's detector outputs. Called on the Visualizer callback thread, so it
+     * must stay cheap: one reusable buffer, one datagram send, no allocation, no blocking
+     * beyond the kernel send. No-ops immediately when disabled or dead.
+     */
+    fun sendCapture(
+        bass: Float,
+        kick: Float,
+        onset: Float,
+        snare: Float,
+        stillCapturing: Boolean,
+    ) {
+        if (!enabled || dead) return
+        val address = targetAddress ?: return
+        try {
+            val sock =
+                socket ?: DatagramSocket().also { socket = it }
+            byteBuffer.clear()
+            byteBuffer.putShort(MAGIC.toShort())
+            byteBuffer.putShort(if (stillCapturing) 1 else 0)
+            byteBuffer.putInt(seq.toInt())
+            // Clamp defensively: detectors already bound to 0..1, but a NaN slip would poison
+            // every downstream float renderer. coerceIn maps NaN to NaN, so guard explicitly.
+            byteBuffer.putFloat(clamp01(bass))
+            byteBuffer.putFloat(clamp01(kick))
+            byteBuffer.putFloat(clamp01(onset))
+            byteBuffer.putFloat(clamp01(snare))
+            seq++
+            sock.send(DatagramPacket(buffer, PACKET_SIZE, address, port))
+            if (failureCount > 0) failureCount = 0
+        } catch (t: Throwable) {
+            failureCount++
+            if (failureCount == 1) {
+                Timber.tag(TAG).w(t, "Beat stream send failed: ${t.message}")
+            }
+            if (failureCount >= 2) {
+                Timber.tag(TAG).w("Beat stream disabled after repeated send failures")
+                dead = true
+                closeSocket()
+            }
+        }
+    }
+
+    @Synchronized
+    private fun closeSocket() {
+        runCatching { socket?.close() }
+        socket = null
+    }
+
+    private fun clamp01(v: Float): Float = if (v.isNaN()) 0f else v.coerceIn(0f, 1f)
+}

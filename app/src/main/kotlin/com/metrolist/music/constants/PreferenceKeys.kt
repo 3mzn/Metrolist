@@ -63,6 +63,13 @@ val UseNewPlayerDesignKey = booleanPreferencesKey("useNewPlayerDesign")
 val PlayerCoverPulseKey = booleanPreferencesKey("playerCoverPulse")
 val PlayerCoverPulseIntensityKey = stringPreferencesKey("playerCoverPulseIntensity")
 
+// Beat signal streaming: phone sends CoverBassPulse outputs over Wi-Fi UDP to a Linux
+// forwarder (beatbridge), which relays them to an ESP8266 LED controller. Off by default;
+// when off, the streamer is a single boolean check per FFT capture.
+val BeatStreamEnabledKey = booleanPreferencesKey("beatStreamEnabled")
+val BeatStreamHostKey = stringPreferencesKey("beatStreamHost")
+val BeatStreamPortKey = intPreferencesKey("beatStreamPort")
+
 enum class CoverPulseIntensity {
     LOW,
     MEDIUM,

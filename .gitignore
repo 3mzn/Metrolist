@@ -122,3 +122,6 @@ SPEC_9_*.md
 *-firebase-adminsdk-*.json
 # Supabase CLI local state
 supabase/.temp/
+
+# Rust build output
+beatbridge/target/

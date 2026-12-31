@@ -416,6 +416,18 @@ object CoverBassPulse {
         captureCount++
         analyzeSnare(fft, samplingRate, now)
         lastCaptureMs = now
+        // Beat streaming relay: forwards this capture's detector outputs unchanged. kick/onset/
+        // snare snap in onFft, so they are current; smoothedBass only moves in advanceFrame
+        // (60fps glide), so recompute its post-capture value here (same formula) instead of
+        // sending the previous frame's.
+        val bassNow = (kickEnv * 0.9f + baseline * 0.1f).coerceIn(0f, 1f)
+        BeatStreamer.sendCapture(
+            bass = bassNow,
+            kick = kickEnv,
+            onset = onsetEnv,
+            snare = snareEnv,
+            stillCapturing = true,
+        )
     }
 
     /**
