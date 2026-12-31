@@ -1,5 +1,6 @@
 package com.metrolist.music.ui.player
 
+import android.os.SystemClock
 import timber.log.Timber
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -32,6 +33,11 @@ object BeatStreamer {
     const val PACKET_SIZE = 24
     const val DEFAULT_PORT = 9876
 
+    // Give up only after this many consecutive failures spanning at least this long —
+    // a Wi-Fi roam produces a burst of ENETUNREACH well inside one second.
+    private const val FAILURE_GIVEUP_COUNT = 10
+    private const val FAILURE_GIVEUP_WINDOW_MS = 5_000L
+
     @Volatile
     var enabled: Boolean = false
 
@@ -49,10 +55,15 @@ object BeatStreamer {
     @Volatile
     private var targetAddress: InetAddress? = null
 
-    // After two consecutive failures we stop trying until the next successful reconfiguration
-    // (host/port change or toggle cycle): a typo'd address must not spam the capture thread.
+    // Transient network loss (Wi-Fi roam, AP switch) fails sends with ENETUNREACH for a
+    // second or two; that must not kill streaming. Give up only after sustained failure:
+    // failureCount consecutive failures spanning at least FAILURE_GIVEUP_WINDOW_MS, and any
+    // success resets the count. Reconfiguration (host/port change or toggle cycle) re-arms.
     @Volatile
     private var failureCount = 0
+
+    @Volatile
+    private var firstFailureMs = 0L
 
     @Volatile
     private var dead = false
@@ -95,14 +106,21 @@ object BeatStreamer {
                             try {
                                 val sock = socket ?: DatagramSocket().also { socket = it }
                                 sock.send(DatagramPacket(packet.bytes, PACKET_SIZE, packet.address, packet.port))
-                                if (failureCount > 0) failureCount = 0
+                                if (failureCount > 0) {
+                                    failureCount = 0
+                                    firstFailureMs = 0L
+                                }
                             } catch (t: Throwable) {
+                                val now = SystemClock.elapsedRealtime()
+                                if (failureCount == 0) firstFailureMs = now
                                 failureCount++
                                 if (failureCount == 1) {
                                     Timber.tag(TAG).w(t, "Beat stream send failed: ${t.message}")
                                 }
-                                if (failureCount >= 2) {
-                                    Timber.tag(TAG).w("Beat stream disabled after repeated send failures")
+                                if (failureCount >= FAILURE_GIVEUP_COUNT &&
+                                    now - firstFailureMs >= FAILURE_GIVEUP_WINDOW_MS
+                                ) {
+                                    Timber.tag(TAG).w("Beat stream disabled after sustained send failures")
                                     dead = true
                                     pending.clear()
                                     closeSocket()
@@ -122,6 +140,7 @@ object BeatStreamer {
         this.host = host?.trim()?.takeIf { it.isNotEmpty() }
         this.port = port.coerceIn(1, 65535)
         failureCount = 0
+        firstFailureMs = 0L
         dead = false
         // Resolve off the capture thread (configure runs on the service collector). A bad
         // hostname resolves to null here and simply never sends — log once, no crash.
@@ -168,12 +187,14 @@ object BeatStreamer {
             pending.offer(PendingPacket(buffer.copyOf(), address, port))
         } catch (t: Throwable) {
             // Serialization itself should never fail; treat like a send failure ladder anyway.
+            val now = SystemClock.elapsedRealtime()
+            if (failureCount == 0) firstFailureMs = now
             failureCount++
             if (failureCount == 1) {
                 Timber.tag(TAG).w(t, "Beat stream enqueue failed: ${t.message}")
             }
-            if (failureCount >= 2) {
-                Timber.tag(TAG).w("Beat stream disabled after repeated failures")
+            if (failureCount >= FAILURE_GIVEUP_COUNT && now - firstFailureMs >= FAILURE_GIVEUP_WINDOW_MS) {
+                Timber.tag(TAG).w("Beat stream disabled after sustained failures")
                 dead = true
                 closeSocket()
             }

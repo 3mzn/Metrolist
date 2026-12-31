@@ -1,0 +1,1 @@
+Beat-signal streaming now survives brief network drops (Wi-Fi switches) instead of giving up after two failed packets.
