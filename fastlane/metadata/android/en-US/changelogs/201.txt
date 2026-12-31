@@ -1,0 +1,1 @@
+Fixes beat-signal streaming not turning on: its settings listener could be starved by other startup listeners. Streaming now configures reliably.

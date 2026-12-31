@@ -1205,6 +1205,24 @@ class MusicService :
         scope.launch { mixDj.rescan.drop(1).collect { if (mixDj.onNow) djAhead() } }
         scope.launch { mixDj.newSets.drop(1).collect { djNewSet() } }
 
+        // Beat-stream relay config (CoverBassPulse outputs -> Linux beatbridge over UDP).
+        // Registered BEFORE the long-running onCreate collectors below (Discord, Last.fm,
+        // crossfade): several of those suspend indefinitely inside their collect handlers
+        // (e.g. waiting out a blend before recreating the player), which would otherwise
+        // starve this collector and leave streaming permanently unconfigured.
+        scope.launch {
+            dataStore.data
+                .map {
+                    Triple(
+                        it[BeatStreamEnabledKey] ?: false,
+                        it[BeatStreamHostKey],
+                        it[BeatStreamPortKey] ?: BeatStreamer.DEFAULT_PORT,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (enabled, host, port) -> BeatStreamer.configure(enabled, host, port) }
+        }
+
         dataStore.data
             .map { it[MixAutoLengthKey] ?: true }
             .distinctUntilChanged()
@@ -1505,20 +1523,6 @@ class MusicService :
                 .map { it[MusicMembershipKey] }
                 .distinctUntilChanged()
                 .collect { YTPlayerUtils.musicMembershipState = it }
-        }
-
-        // Beat-stream relay config (CoverBassPulse outputs -> Linux beatbridge over UDP).
-        scope.launch {
-            dataStore.data
-                .map {
-                    Triple(
-                        it[BeatStreamEnabledKey] ?: false,
-                        it[BeatStreamHostKey],
-                        it[BeatStreamPortKey] ?: BeatStreamer.DEFAULT_PORT,
-                    )
-                }
-                .distinctUntilChanged()
-                .collect { (enabled, host, port) -> BeatStreamer.configure(enabled, host, port) }
         }
 
         if (startupPrefs!![PersistentQueueKey] ?: true) {
