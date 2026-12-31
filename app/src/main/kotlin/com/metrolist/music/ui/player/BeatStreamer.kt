@@ -57,9 +57,63 @@ object BeatStreamer {
     @Volatile
     private var dead = false
 
+    // The Visualizer callback runs on the MAIN thread (Handler on the creating Looper), and
+    // Android throws NetworkOnMainThreadException for any socket send there — a UDP send is
+    // microseconds of work but still forbidden. So the capture thread only serializes the
+    // packet and hands it to a single background sender thread through a bounded queue:
+    // offer() never blocks, and a full queue drops the oldest-style (new) packet rather than
+    // stalling the audio callback or building a stale backlog.
+    private data class PendingPacket(
+        val bytes: ByteArray,
+        val address: InetAddress,
+        val port: Int,
+    )
+
+    private val pending = java.util.concurrent.ArrayBlockingQueue<PendingPacket>(32)
+
+    @Volatile
+    private var senderThread: Thread? = null
+
     private val buffer = ByteArray(PACKET_SIZE)
     private val byteBuffer = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN)
     private var seq = 0u
+
+    private fun ensureSenderThread() {
+        if (senderThread?.isAlive == true) return
+        synchronized(this) {
+            if (senderThread?.isAlive == true) return
+            senderThread =
+                Thread(
+                    {
+                        while (enabled || pending.isNotEmpty()) {
+                            val packet =
+                                try {
+                                    pending.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                                } catch (_: InterruptedException) {
+                                    return@Thread
+                                }
+                            try {
+                                val sock = socket ?: DatagramSocket().also { socket = it }
+                                sock.send(DatagramPacket(packet.bytes, PACKET_SIZE, packet.address, packet.port))
+                                if (failureCount > 0) failureCount = 0
+                            } catch (t: Throwable) {
+                                failureCount++
+                                if (failureCount == 1) {
+                                    Timber.tag(TAG).w(t, "Beat stream send failed: ${t.message}")
+                                }
+                                if (failureCount >= 2) {
+                                    Timber.tag(TAG).w("Beat stream disabled after repeated send failures")
+                                    dead = true
+                                    pending.clear()
+                                    closeSocket()
+                                }
+                            }
+                        }
+                    },
+                    "beat-stream-sender",
+                ).apply { isDaemon = true; start() }
+        }
+    }
 
     /** Applies the current preference values. Call on any settings change. */
     @Synchronized
@@ -83,9 +137,10 @@ object BeatStreamer {
     }
 
     /**
-     * Sends one capture's detector outputs. Called on the Visualizer callback thread, so it
-     * must stay cheap: one reusable buffer, one datagram send, no allocation, no blocking
-     * beyond the kernel send. No-ops immediately when disabled or dead.
+     * Hands one capture's detector outputs to the background sender. Called on the Visualizer
+     * callback thread (main thread — see [pending] note), so it must stay cheap: serialize into
+     * a fresh packet and offer it to the bounded queue without ever blocking. No-ops immediately
+     * when disabled or dead.
      */
     fun sendCapture(
         bass: Float,
@@ -97,8 +152,6 @@ object BeatStreamer {
         if (!enabled || dead) return
         val address = targetAddress ?: return
         try {
-            val sock =
-                socket ?: DatagramSocket().also { socket = it }
             byteBuffer.clear()
             byteBuffer.putShort(MAGIC.toShort())
             byteBuffer.putShort(if (stillCapturing) 1 else 0)
@@ -110,15 +163,17 @@ object BeatStreamer {
             byteBuffer.putFloat(clamp01(onset))
             byteBuffer.putFloat(clamp01(snare))
             seq++
-            sock.send(DatagramPacket(buffer, PACKET_SIZE, address, port))
-            if (failureCount > 0) failureCount = 0
+            ensureSenderThread()
+            // Copy: the shared buffer is reused next capture while the sender reads async.
+            pending.offer(PendingPacket(buffer.copyOf(), address, port))
         } catch (t: Throwable) {
+            // Serialization itself should never fail; treat like a send failure ladder anyway.
             failureCount++
             if (failureCount == 1) {
-                Timber.tag(TAG).w(t, "Beat stream send failed: ${t.message}")
+                Timber.tag(TAG).w(t, "Beat stream enqueue failed: ${t.message}")
             }
             if (failureCount >= 2) {
-                Timber.tag(TAG).w("Beat stream disabled after repeated send failures")
+                Timber.tag(TAG).w("Beat stream disabled after repeated failures")
                 dead = true
                 closeSocket()
             }

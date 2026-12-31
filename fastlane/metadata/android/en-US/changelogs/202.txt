@@ -1,0 +1,1 @@
+Fixes beat-signal streaming: packets are now sent from a background thread, so they are no longer blocked by Android's main-thread network rule.
