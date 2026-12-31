@@ -1,5 +1,6 @@
 package com.metrolist.music.services
 
+import com.metrolist.music.BuildConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -10,8 +11,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 object DiscordWebhookUploader {
-    // Discord channel webhook URL (Channel Settings -> Integrations -> Webhooks)
-    private const val WEBHOOK_URL = "https://discord.com/api/webhooks/1587962566880268358/_LiYlb8i_1DgMNnBzS-ZsjInTBg5O6Z0W7QRQ2St0j9USHq8aXnOVvI7P7ofgg4j7-No"
+    // Supplied at build time from local.properties or DISCORD_WEBHOOK_URL env; never committed.
+    private val webhookUrl: String
+        get() = BuildConfig.DISCORD_WEBHOOK_URL.trim()
 
     // Discord's default webhook attachment ceiling is 10 MiB; keep headroom for multipart overhead.
     private const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L
@@ -26,6 +28,8 @@ object DiscordWebhookUploader {
     private val logMediaType = "text/plain".toMediaType()
 
     fun upload(file: File): Boolean {
+        val target = webhookUrl
+        if (target.isEmpty()) return false
         if (!file.isFile) return false
         val length = file.length()
         if (length <= 0L || length > MAX_UPLOAD_BYTES) return false
@@ -42,7 +46,7 @@ object DiscordWebhookUploader {
             .build()
 
         val request = Request.Builder()
-            .url(WEBHOOK_URL)
+            .url(target)
             .post(body)
             .build()
 

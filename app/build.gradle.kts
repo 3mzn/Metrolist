@@ -108,8 +108,8 @@ android {
         applicationId = applicationIdOverride ?: baseApplicationId
         minSdk = 26
         targetSdk = 36
-        versionCode = 198
-        versionName = "15.3.6"
+        versionCode = 199
+        versionName = "15.3.7"
         val baseVersionName = requireNotNull(versionName)
         buildConfigField("String", "BASE_VERSION_NAME", "\"$baseVersionName\"")
         buildCommit?.let { versionName = "$baseVersionName+$it" }
@@ -128,6 +128,14 @@ android {
 
         buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
         buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
+
+        // Kept out of git: supply DISCORD_WEBHOOK_URL in local.properties or the environment.
+        val discordWebhookUrl =
+            (localProperties.getProperty("DISCORD_WEBHOOK_URL") ?: System.getenv("DISCORD_WEBHOOK_URL") ?: "")
+                .trim()
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+        buildConfigField("String", "DISCORD_WEBHOOK_URL", "\"$discordWebhookUrl\"")
         buildConfigField("String", "ARCHITECTURE", "\"universal\"")
         buildConfigField("String", "SUPABASE_URL", "\"https://teeafutbybbywitdahpr.supabase.co\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRlZWFmdXRieWJieXdpdGRhaHByIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc4NTEwNjksImV4cCI6MjEwMzQyNzA2OX0.zznAigTK9pwlcNnnpGM3K19KPLpECpbKlKdDyeLzHco\"")
