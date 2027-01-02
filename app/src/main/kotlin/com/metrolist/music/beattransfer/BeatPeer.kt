@@ -165,7 +165,13 @@ class BeatPeer(
     }
 
     /** Calling side: pair (when needed) then prove. [askCode] supplies the 6-digit code; null cancels. */
-    fun requestPair(link: BLink, expectDevice: String? = null, repair: Boolean = false, askCode: (String) -> String?): BeatResult {
+    fun requestPair(
+        link: BLink,
+        expectDevice: String? = null,
+        repair: Boolean = false,
+        onSealed: (BLink, BeatPeerInfo) -> Unit = { _, _ -> },
+        askCode: (String) -> String?,
+    ): BeatResult {
         link.deadline(Beat.PAIR_WAIT_MS + Beat.REQUEST_MS)
         link.timeout(8_000)
         val mine = X25519.newPrivateKey()
@@ -236,7 +242,9 @@ class BeatPeer(
             if (theirInfo.appType.isNotBlank()) local.savePairing(ch.device, them, theirInfo.appType, pairingKey)
         }
         local.touchSeen(ch.device)
-        return BeatResult.Done(BeatPeerInfo(ch.device, them, theirInfo?.appType ?: ch.kind))
+        val info = BeatPeerInfo(ch.device, them, theirInfo?.appType ?: ch.kind)
+        onSealed(link, info)
+        return BeatResult.Done(info)
     }
 
     private fun confirmCode(link: BLink, code: String, caller: Boolean, own: ByteArray, other: ByteArray): CodeCheck {

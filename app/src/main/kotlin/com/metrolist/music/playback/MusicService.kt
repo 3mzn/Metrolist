@@ -1228,6 +1228,7 @@ class MusicService :
 
         // Beat transfer (phone-to-phone): receive-service eligibility while enabled.
         // Registered beside BeatStreamer so a suspended collector cannot starve it.
+        beatTransferManager.host = com.metrolist.music.beattransfer.BeatMetrolistHost(this)
         scope.launch {
             dataStore.data
                 .map { it[com.metrolist.music.constants.BeatTransferEnabledKey] ?: false }
@@ -5881,7 +5882,7 @@ class MusicService :
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         castConnectionHandler?.release()
         runCatching { beatTransferManager.closePairingWindow() }
-        runCatching { com.metrolist.music.beattransfer.BeatReceiveService.stop(this) }
+        beatTransferManager.host = null
         if (dataStore.get(PersistentQueueKey, true)) {
             // Synchronous flush: the debounced path would die with the scope below.
             saveQueueToDisk(immediate = true)

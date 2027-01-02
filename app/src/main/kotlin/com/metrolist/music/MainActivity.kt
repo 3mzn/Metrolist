@@ -821,6 +821,11 @@ class MainActivity : ComponentActivity() {
                         expandedBound = maxHeight,
                     )
 
+                val beat = playerConnection?.service?.beatTransferManager
+                LaunchedEffect(beat, playerBottomSheetState) {
+                    beat?.reveal?.collect { playerBottomSheetState.expandSoft() }
+                }
+
                 val playerReadyState =
                     playerConnection?.service?.isPlayerReady?.collectAsStateWithLifecycle()
                         ?: remember { mutableStateOf(false) }

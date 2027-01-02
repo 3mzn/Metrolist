@@ -43,10 +43,16 @@ class BeatTransferManager(private val context: Context) : BeatLocal {
         private set
 
     private val gate = LinkGate(Beat.MAX_LINKS, Beat.MAX_LINKS_PER_ADDRESS) { socket ->
-        runCatching { BeatPeer(this).serve(BLink(socket)) }
+        runCatching { peer.serve(BLink(socket), offers::serve) }
+            .onFailure { Log.w("BeatTransfer", "serve failed", it) }
     }
 
     private val peer = BeatPeer(this)
+
+    /** Set by the app (see the host class); null means this phone can't take songs yet. */
+    @Volatile var host: BeatHost? = null
+    val reveal = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val offers = BeatOffers { host }
 
     // --- BeatLocal ---
     override fun secretFor(device: String): ByteArray? = store.pairingKey(device)
@@ -121,7 +127,7 @@ class BeatTransferManager(private val context: Context) : BeatLocal {
         currentCode = null
         _shownCode.value = null
         unregisterNsd()
-        stopServer()
+        if (!receiving) stopServer()
         Log.i(TAG, "pairing window closed")
     }
 
@@ -207,6 +213,152 @@ class BeatTransferManager(private val context: Context) : BeatLocal {
         windowId = null
     }
 
+    // --- Receiving (4b): listen while the receive service runs; advertise a rotating ID only ---
+    @Volatile private var receiving = false
+    private var rxListener: NsdManager.RegistrationListener? = null
+    private var rxPeriod = -1L
+    private var rxTimer: java.util.concurrent.ScheduledExecutorService? = null
+
+    @Synchronized
+    fun startReceiving() {
+        if (receiving) return
+        receiving = true
+        startServer()
+        advertiseRx()
+        rxTimer = Executors.newSingleThreadScheduledExecutor().also {
+            it.scheduleWithFixedDelay({ advertiseRx() }, 60, 60, TimeUnit.SECONDS)
+        }
+        Log.i(TAG, "receiving on port=$listenPort")
+    }
+
+    @Synchronized
+    fun stopReceiving() {
+        if (!receiving) return
+        receiving = false
+        rxTimer?.shutdownNow()
+        rxTimer = null
+        unadvertiseRx()
+        if (!pairingWindowOpen) stopServer()
+        Log.i(TAG, "receiving stopped")
+    }
+
+    private fun rotatingId(keyHex: String, period: Long): String? = LinkKeys.unhex(keyHex)?.let {
+        LinkKeys.hex(LinkKeys.hmac(it, "beat-rpi|$period".toByteArray())).take(16)
+    }
+
+    @Synchronized
+    private fun advertiseRx() {
+        if (!receiving || listenPort <= 0) return
+        val period = System.currentTimeMillis() / RX_PERIOD_MS
+        if (period == rxPeriod && rxListener != null) return
+        val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        val id = rotatingId(store.outgoingDiscoveryKeyHex, period) ?: return
+        unadvertiseRx()
+        val info = NsdServiceInfo().apply {
+            serviceName = "bt-" + id.take(8)
+            serviceType = RX_TYPE
+            port = listenPort
+            setAttribute("r", id)
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) { Log.i(TAG, "rx advertised") }
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) { Log.w(TAG, "rx advertise failed $errorCode") }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) = Unit
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
+        }
+        runCatching { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }.onSuccess {
+            rxListener = listener
+            rxPeriod = period
+        }
+    }
+
+    private fun unadvertiseRx() {
+        val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        rxListener?.let { runCatching { nsd.unregisterService(it) } }
+        rxListener = null
+        rxPeriod = -1L
+    }
+
+    // --- Sending (4b) ---
+    private val lastAddress = java.util.concurrent.ConcurrentHashMap<String, InetSocketAddress>()
+
+    /** Finds [device] by its rotating ID. Resolves one service at a time (NsdManager refuses more on old Android). */
+    private fun findPeer(device: String, timeoutMs: Long = 6_000): InetSocketAddress? {
+        val key = store.discoveryKeyFor(device) ?: return null
+        val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
+        val period = System.currentTimeMillis() / RX_PERIOD_MS
+        val wanted = (period - 1..period + 1).mapNotNull { rotatingId(key, it) }.toSet()
+        val found = java.util.concurrent.LinkedBlockingQueue<NsdServiceInfo>()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String?) = Unit
+            override fun onDiscoveryStopped(serviceType: String?) = Unit
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) { Log.w(TAG, "rx discovery failed $errorCode") }
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) { found.offer(serviceInfo) }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo?) = Unit
+        }
+        runCatching { nsd.discoverServices(RX_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
+        try {
+            val end = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < end) {
+                val next = found.poll(end - System.currentTimeMillis(), TimeUnit.MILLISECONDS) ?: break
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var match: InetSocketAddress? = null
+                nsd.resolveService(next, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = latch.countDown()
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        val id = resolved.attributes["r"]?.let { String(it, Charsets.UTF_8) }
+                        val host = resolved.host
+                        if (id in wanted && host != null) match = InetSocketAddress(host, resolved.port)
+                        latch.countDown()
+                    }
+                })
+                latch.await(3, TimeUnit.SECONDS)
+                match?.let { return it }
+            }
+            return null
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
+        }
+    }
+
+    /** Sends the playing song to the paired [device]. Blocking: call on an IO thread. */
+    fun sendCurrentSong(device: String): SendResult {
+        val h = host ?: return SendResult(false, "Play a song first")
+        val raw = h.currentSong() ?: return SendResult(false, "Nothing is playing")
+        val song = BeatRules.clean(raw) ?: return SendResult(false, BeatRules.describe(BeatRules.refusal(raw)))
+        if (store.pairingKey(device) == null) return SendResult(false, "Not paired: pair again")
+        val offerId = Beat.newOfferId()
+        repeat(2) { attempt ->
+            val at = (if (attempt == 0) lastAddress[device] else null) ?: findPeer(device)
+            if (at != null) {
+                val result = runCatching {
+                    var answer: SendResult? = null
+                    val socket = Socket()
+                    socket.use {
+                        it.tcpNoDelay = true
+                        it.connect(at, 5_000)
+                        BLink(it).use { link ->
+                            peer.requestPair(
+                                link,
+                                expectDevice = device,
+                                onSealed = { sealed, _ -> answer = offers.send(sealed, offerId, song, h.isOnline()) },
+                            ) { null }
+                        }
+                    }
+                    answer
+                }.onFailure { Log.w(TAG, "send attempt $attempt failed: $it") }.getOrNull()
+                if (result != null) {
+                    lastAddress[device] = at
+                    Log.i(TAG, "send result ok=${result.ok} ${result.text}")
+                    return result
+                }
+                lastAddress.remove(device)
+            }
+        }
+        return SendResult(false, "No answer. Open the app on the other phone.")
+    }
+
     // --- Caller: typed-code pairing by discovery ---
     data class Found(val name: String, val host: String, val port: Int, val windowId: String?)
 
@@ -271,6 +423,8 @@ class BeatTransferManager(private val context: Context) : BeatLocal {
 
     companion object {
         private const val TAG = "BeatTransfer"
+        private const val RX_TYPE = "_beatrx._tcp"
+        private const val RX_PERIOD_MS = 900_000L
 
         fun displayName(context: Context): String {
             val model = Build.MODEL ?: "phone"

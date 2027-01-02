@@ -331,6 +331,7 @@ fun AppearanceSettings(
     var beatStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var beatRemoveTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val beatScope = rememberCoroutineScope()
+    val beatContext = LocalContext.current
     val beatShownCode: Pair<String, String>? by beatManager?.shownCode?.collectAsStateWithLifecycle(null)
         ?: remember { mutableStateOf<Pair<String, String>?>(null) }
     var beatPaired by remember { mutableStateOf<List<com.metrolist.music.beattransfer.PairingStore.Record>>(emptyList()) }
@@ -2358,8 +2359,16 @@ fun AppearanceSettings(
                             title = { Text(rec.displayName) },
                             description = { Text(rec.appType) },
                             trailingContent = {
-                                TextButton(onClick = { beatRemoveTarget = rec.deviceId }) {
-                                    Text(stringResource(R.string.beat_transfer_remove))
+                                androidx.compose.foundation.layout.Row {
+                                    TextButton(onClick = {
+                                        beatScope.launch {
+                                            val sent = withContext(Dispatchers.IO) { beatManager?.sendCurrentSong(rec.deviceId) }
+                                            sent?.let { Toast.makeText(beatContext, it.text, Toast.LENGTH_LONG).show() }
+                                        }
+                                    }) { Text("Send song") }
+                                    TextButton(onClick = { beatRemoveTarget = rec.deviceId }) {
+                                        Text(stringResource(R.string.beat_transfer_remove))
+                                    }
                                 }
                             },
                             onClick = { },
