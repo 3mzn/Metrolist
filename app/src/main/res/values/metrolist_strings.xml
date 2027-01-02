@@ -1461,4 +1461,25 @@
     <string name="home_ring_strobe_refractory">Minimum time between flashes</string>
     <string name="home_ring_strobe_refractory_desc">Lower = more flashes per second; higher = fewer flashes</string>
     <string name="audio_offload_disabled_by_home_ring">Off while the home screen ring visualizer is on — offload bypasses the audio the rings react to</string>
+    <string name="beat_transfer_title">Beat transfer</string>
+    <string name="beat_transfer_desc">Send the current song to a paired phone nearby</string>
+    <string name="beat_transfer_enabled">Beat transfer on</string>
+    <string name="beat_transfer_pair_device">Pair a device</string>
+    <string name="beat_transfer_pair_waiting">Waiting for the other phone…</string>
+    <string name="beat_transfer_enter_code">Enter the code shown on the other phone</string>
+    <string name="beat_transfer_code">Code</string>
+    <string name="beat_transfer_pair">Pair</string>
+    <string name="beat_transfer_cancel">Cancel</string>
+    <string name="beat_transfer_paired_devices">Paired devices</string>
+    <string name="beat_transfer_remove">Remove</string>
+    <string name="beat_transfer_remove_confirm">Remove this pairing?</string>
+    <string name="beat_transfer_paired">Paired</string>
+    <string name="beat_transfer_not_paired">Not paired</string>
+    <string name="beat_transfer_searching">Searching…</string>
+    <string name="beat_transfer_no_devices">No phones found. Open pairing on the other phone first.</string>
+    <string name="beat_transfer_failed">Pairing failed</string>
+    <string name="beat_transfer_wrong_code">That code did not match. Try again.</string>
+    <string name="beat_transfer_show_code">Show a code for another phone to pair</string>
+    <string name="beat_transfer_code_shown">Tell the other phone this code</string>
+    <string name="beat_transfer_done">Done</string>
 </resources>

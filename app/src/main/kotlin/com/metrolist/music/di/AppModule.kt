@@ -243,6 +243,13 @@ object AppModule {
 
     @Singleton
     @Provides
+    fun provideBeatTransferManager(
+        @ApplicationContext context: Context,
+    ): com.metrolist.music.beattransfer.BeatTransferManager =
+        com.metrolist.music.beattransfer.BeatTransferManager(context)
+
+    @Singleton
+    @Provides
     fun provideListenTogetherManager(
         @ApplicationContext context: Context,
         client: ListenTogetherClient,

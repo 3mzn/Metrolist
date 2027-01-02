@@ -1,0 +1,311 @@
+package com.metrolist.music.beattransfer
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * Beat-transfer orchestration (Phase 4a: pairing core over LAN).
+ * Owns the pairing-window server socket + NSD advertisement (pairing window only,
+ * random per-window ID, no stable device ID in NSD attributes), PairInfo key rotation,
+ * and the typed-code caller flow. BLE/shake/offer land in later phases.
+ */
+class BeatTransferManager(private val context: Context) : BeatLocal {
+
+    val store = PairingStore(context.applicationContext)
+    override val device: String get() = store.deviceId
+    override val name: String get() = displayName(context)
+    override val appType: String get() = Beat.APP_METROLIST
+
+    private val _shownCode = MutableStateFlow<Pair<String, String>?>(null) // code to from-device
+    val shownCode: StateFlow<Pair<String, String>?> = _shownCode
+
+    private val _asking = MutableStateFlow<String?>(null)
+    val asking: StateFlow<String?> = _asking
+
+    private val _events = MutableStateFlow<String?>(null)
+    val events: StateFlow<String?> = _events
+
+    @Volatile private var pairingWindowOpen = false
+    @Volatile private var currentCode: String? = null
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile var listenPort: Int = -1
+        private set
+
+    private val gate = LinkGate(Beat.MAX_LINKS, Beat.MAX_LINKS_PER_ADDRESS) { socket ->
+        runCatching { BeatPeer(this).serve(BLink(socket)) }
+    }
+
+    private val peer = BeatPeer(this)
+
+    // --- BeatLocal ---
+    override fun secretFor(device: String): ByteArray? = store.pairingKey(device)
+    override fun savePairing(device: String, name: String, appType: String, secret: ByteArray) {
+        store.savePairing(device, appType, name, secret)
+    }
+    override fun forget(device: String) = store.forget(device)
+    override fun discoveryKeyFor(device: String): String? = store.discoveryKeyFor(device)
+    override fun saveDiscoveryKey(device: String, discoveryKeyHex: String) = store.saveDiscoveryKey(device, discoveryKeyHex)
+    override fun outgoingDiscoveryKey(): String = store.outgoingDiscoveryKeyHex
+    override fun touchSeen(device: String) = store.touchSeen(device)
+
+    override fun showCode(code: String?, from: String, fromName: String) {
+        if (code == null) {
+            if (_shownCode.value?.second == from) _shownCode.value = null
+            if (currentCode != null) currentCode = null
+        } else {
+            currentCode = code
+            _shownCode.value = code to from
+        }
+    }
+
+    @Synchronized
+    override fun pairingCode(from: String, fromName: String): String? {
+        // Receiver-first flow: "Show a code" pre-mints with owner "" (any first caller adopts it).
+        val existing = currentCode
+        val shown = _shownCode.value
+        if (existing != null) {
+            if (shown == null) {
+                _shownCode.value = existing to from
+                return existing
+            }
+            val owner = shown.second
+            if (owner.isEmpty() || owner == from) {
+                _shownCode.value = existing to from
+                return existing
+            }
+            return null
+        }
+        if (shown != null && shown.second != from) return null
+        return Beat.newCode().also { showCode(it, from, fromName) }
+    }
+
+    /** Receiver-first: mint + display a code now (used by "Show a code"). Reuses an already-shown code. */
+    @Synchronized
+    fun mintShownCode(): String {
+        currentCode?.let { return it }
+        val code = Beat.newCode()
+        currentCode = code
+        _shownCode.value = code to ""
+        Log.i(TAG, "code minted (receiver-first)")
+        return code
+    }
+
+    override fun takesPairing(): Boolean = pairingWindowOpen
+    override fun pairingEnded(code: String, matched: Boolean): Boolean = matched && currentCode == code
+
+    // --- Pairing window / server ---
+    @Synchronized
+    fun openPairingWindow() {
+        if (pairingWindowOpen) return
+        pairingWindowOpen = true
+        startServer()
+        registerNsd()
+        Log.i(TAG, "pairing window open port=$listenPort")
+    }
+
+    @Synchronized
+    fun closePairingWindow() {
+        if (!pairingWindowOpen) return
+        pairingWindowOpen = false
+        currentCode = null
+        _shownCode.value = null
+        unregisterNsd()
+        stopServer()
+        Log.i(TAG, "pairing window closed")
+    }
+
+    private fun startServer() {
+        if (serverSocket != null) return
+        val socket = runCatching {
+            try {
+                ServerSocket(Beat.PORT)
+            } catch (_: Exception) {
+                ServerSocket(0)
+            }
+        }.getOrNull() ?: return
+        serverSocket = socket
+        listenPort = socket.localPort
+        Thread({
+            while (!socket.isClosed) {
+                val client = runCatching { socket.accept() }.getOrNull() ?: break
+                gate.take(client)
+            }
+        }, "beat-accept").apply { isDaemon = true }.start()
+    }
+
+    private fun stopServer() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        listenPort = -1
+    }
+
+    // --- NSD (pairing window only; random per-window ID; no stable device ID) ---
+    private var nsdManager: NsdManager? = null
+    private var nsdService: NsdServiceInfo? = null
+    private var nsdListener: NsdManager.RegistrationListener? = null
+    private var windowId: String? = null
+
+    private fun registerNsd() {
+        val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        nsdManager = nsd
+        val wid = Beat.newRandomId()
+        windowId = wid
+        // Clamp name for mDNS; display name only, never the stable device ID.
+        val svcName = ("Beat · " + name).take(40)
+        val info = NsdServiceInfo().apply {
+            serviceName = svcName
+            serviceType = Beat.SERVICE_TYPE
+            port = if (listenPort > 0) listenPort else Beat.PORT
+            setAttribute("w", wid)
+            setAttribute("n", name.take(60))
+        }
+        nsdService = info
+        lateinit var listener: NsdManager.RegistrationListener
+        listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) {
+                Log.i(TAG, "nsd registered ${serviceInfo?.serviceName}")
+            }
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                Log.w(TAG, "nsd register failed $errorCode")
+                // Name collision fallback: retry once with a suffixed name.
+                runCatching {
+                    val retry = NsdServiceInfo().apply {
+                        serviceName = svcName + " " + wid.take(4)
+                        serviceType = Beat.SERVICE_TYPE
+                        port = info.port
+                        setAttribute("w", wid)
+                        setAttribute("n", name.take(60))
+                    }
+                    nsdService = retry
+                    nsd.registerService(retry, NsdManager.PROTOCOL_DNS_SD, listener)
+                }
+            }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) = Unit
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
+        }
+        nsdListener = listener
+        runCatching { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
+    }
+
+    private fun unregisterNsd() {
+        val nsd = nsdManager ?: return
+        val listener = nsdListener ?: return
+        runCatching { nsd.unregisterService(listener) }
+        nsdListener = null
+        nsdService = null
+        windowId = null
+    }
+
+    // --- Caller: typed-code pairing by discovery ---
+    data class Found(val name: String, val host: String, val port: Int, val windowId: String?)
+
+    /** Resolve `_beattransfer._tcp` within [timeoutMs]; returns candidates (name/host/port). */
+    fun discover(timeoutMs: Long = 6_000): List<Found> {
+        val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return emptyList()
+        val results = mutableListOf<Found>()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String?) = Unit
+            override fun onDiscoveryStopped(serviceType: String?) = Unit
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                runCatching { nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        val host = resolved.host?.hostAddress ?: return
+                        val disp = resolved.attributes["n"]?.let { String(it, Charsets.UTF_8) } ?: resolved.serviceName
+                        val wid = resolved.attributes["w"]?.let { String(it, Charsets.UTF_8) }
+                        synchronized(results) {
+                            if (results.none { it.host == host && it.port == resolved.port }) {
+                                results.add(Found(disp, host, resolved.port, wid))
+                            }
+                        }
+                    }
+                }) }
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo?) = Unit
+        }
+        runCatching { nsd.discoverServices(Beat.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
+        try { Thread.sleep(timeoutMs) } catch (_: InterruptedException) {}
+        runCatching { nsd.stopServiceDiscovery(listener) }
+        return synchronized(results) { results.toList() }
+    }
+
+    /** Caller side: dial [host]:[port], pair with [code] (or reuse stored key). Blocking. */
+    fun pairWith(host: String, port: Int, code: String?, expectDevice: String? = null): BeatResult {
+        Log.i(TAG, "pairWith dial $host:$port expect=$expectDevice")
+        fun attempt(repair: Boolean): BeatResult {
+            val socket = Socket()
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host, port), 5_000)
+            return BLink(socket).use { link ->
+                peer.requestPair(link, expectDevice = expectDevice, repair = repair) { _ ->
+                    code
+                }
+            }
+        }
+        val first = attempt(repair = false)
+        // Known on their side but removed locally (no local key): retry once asking to pair.
+        if (first == BeatResult.Unpaired) {
+            Log.i(TAG, "pairWith unpaired on peer, retrying repair")
+            return attempt(repair = true)
+        }
+        return first
+    }
+
+    fun removeDevice(device: String) {
+        store.forget(device)
+        _events.value = "Removed"
+    }
+
+    companion object {
+        private const val TAG = "BeatTransfer"
+
+        fun displayName(context: Context): String {
+            val model = Build.MODEL ?: "phone"
+            val label = runCatching {
+                context.packageManager.getApplicationLabel(context.applicationInfo).toString()
+            }.getOrNull()
+            return if (label.isNullOrBlank() || label == "Prism") model else "$model ($label)"
+        }
+    }
+}
+
+/** Bounded connection gate (mirrors Prism LinkGate): excess sockets closed at once. */
+class LinkGate(
+    private val max: Int,
+    private val perAddress: Int,
+    private val serve: (Socket) -> Unit,
+) {
+    private val threads = ThreadPoolExecutor(
+        0, max, 30, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+    ) { r -> Thread(r, "beat-link").apply { isDaemon = true } }
+    private val from = HashMap<String, Int>()
+
+    fun take(s: Socket): Boolean {
+        val who = s.inetAddress?.hostAddress ?: "?"
+        val ok = synchronized(from) {
+            val n = from[who] ?: 0
+            (n < perAddress).also { if (it) from[who] = n + 1 }
+        }
+        if (!ok) { runCatching { s.close() }; return false }
+        val done = { synchronized(from) { val n = (from[who] ?: 1) - 1; if (n <= 0) from.remove(who) else from[who] = n } }
+        return try {
+            threads.execute { try { serve(s) } finally { runCatching { s.close() }; done() } }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            runCatching { s.close() }; done(); false
+        }
+    }
+}

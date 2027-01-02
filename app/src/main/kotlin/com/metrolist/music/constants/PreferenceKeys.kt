@@ -70,6 +70,9 @@ val BeatStreamEnabledKey = booleanPreferencesKey("beatStreamEnabled")
 val BeatStreamHostKey = stringPreferencesKey("beatStreamHost")
 val BeatStreamPortKey = intPreferencesKey("beatStreamPort")
 
+// Beat transfer (phone-to-phone song transfer): off by default, auto-on after first pairing.
+val BeatTransferEnabledKey = booleanPreferencesKey("beatTransferEnabled")
+
 enum class CoverPulseIntensity {
     LOW,
     MEDIUM,

@@ -121,6 +121,12 @@ import com.metrolist.music.constants.PlayerCoverPulseIntensityKey
 import com.metrolist.music.constants.BeatStreamEnabledKey
 import com.metrolist.music.constants.BeatStreamHostKey
 import com.metrolist.music.constants.BeatStreamPortKey
+import com.metrolist.music.constants.BeatTransferEnabledKey
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.metrolist.music.LocalPlayerConnection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.metrolist.music.constants.PlayerCoverPulseKey
 import com.metrolist.music.constants.PlayerBackgroundStyle
 import com.metrolist.music.constants.PlayerBackgroundStyleKey
@@ -313,6 +319,24 @@ fun AppearanceSettings(
         )
     var showBeatStreamHostDialog by rememberSaveable { mutableStateOf(false) }
     var showBeatStreamPortDialog by rememberSaveable { mutableStateOf(false) }
+
+    // Beat transfer pairing (Phase 4a): toggle + typed-code pairing over LAN/NSD.
+    val (beatTransferEnabled, onBeatTransferEnabledChange) =
+        rememberPreference(BeatTransferEnabledKey, defaultValue = false)
+    val beatManager = LocalPlayerConnection.current?.service?.beatTransferManager
+    var beatPairStep by rememberSaveable { mutableStateOf(0) } // 0 idle, 1 pick device, 2 enter code, 3 show code
+    var beatFound by remember { mutableStateOf<List<com.metrolist.music.beattransfer.BeatTransferManager.Found>>(emptyList()) }
+    var beatTarget by remember { mutableStateOf<com.metrolist.music.beattransfer.BeatTransferManager.Found?>(null) }
+    var beatCodeInput by rememberSaveable { mutableStateOf("") }
+    var beatStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var beatRemoveTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val beatScope = rememberCoroutineScope()
+    val beatShownCode: Pair<String, String>? by beatManager?.shownCode?.collectAsStateWithLifecycle(null)
+        ?: remember { mutableStateOf<Pair<String, String>?>(null) }
+    var beatPaired by remember { mutableStateOf<List<com.metrolist.music.beattransfer.PairingStore.Record>>(emptyList()) }
+    LaunchedEffect(beatManager, beatTransferEnabled) {
+        beatPaired = beatManager?.store?.records() ?: emptyList()
+    }
 
     // SPEC_COVER_PULSE: runtime RECORD_AUDIO request fired when the pulse
     // toggle is flipped ON. Denied = silent static (Thumbnail pre-checks the
@@ -1227,6 +1251,100 @@ fun AppearanceSettings(
                 }
             },
         )
+    }
+
+    // Beat transfer pairing dialogs (Phase 4a).
+    if (beatPairStep == 1 && beatFound.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { beatPairStep = 0 },
+            title = { Text(stringResource(R.string.beat_transfer_pair_device)) },
+            text = {
+                Column {
+                    beatFound.forEach { found ->
+                        TextButton(onClick = {
+                            beatTarget = found
+                            beatPairStep = 2
+                            beatCodeInput = ""
+                        }) { Text(found.name) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { beatPairStep = 0 }) { Text(stringResource(R.string.beat_transfer_cancel)) }
+            },
+        )
+    }
+    if (beatPairStep == 2 && beatTarget != null) {
+        AlertDialog(
+            onDismissRequest = { beatPairStep = 1 },
+            title = { Text(stringResource(R.string.beat_transfer_enter_code)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = beatCodeInput,
+                        onValueChange = { beatCodeInput = it.filter(Char::isDigit).take(6) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    )
+                    beatStatus?.let { Text(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = beatCodeInput.length == 6,
+                    onClick = {
+                        val target = beatTarget ?: return@TextButton
+                        beatStatus = null
+                        beatScope.launch(Dispatchers.IO) {
+                            val result: com.metrolist.music.beattransfer.BeatResult = runCatching {
+                                beatManager?.pairWith(target.host, target.port, beatCodeInput)
+                            }.getOrElse { com.metrolist.music.beattransfer.BeatResult.Failed(it.message ?: "error") }
+                                ?: com.metrolist.music.beattransfer.BeatResult.Failed("error")
+                            withContext(Dispatchers.Main) {
+                                when (result) {
+                                    is com.metrolist.music.beattransfer.BeatResult.Done -> {
+                                        beatPaired = beatManager?.store?.records() ?: emptyList()
+                                        beatPairStep = 0
+                                        beatStatus = context.getString(R.string.beat_transfer_paired)
+                                    }
+                                    is com.metrolist.music.beattransfer.BeatResult.Failed ->
+                                        beatStatus = if (result.reason.contains("match")) {
+                                            context.getString(R.string.beat_transfer_wrong_code)
+                                        } else result.reason
+                                    else -> beatStatus = context.getString(R.string.beat_transfer_failed)
+                                }
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.beat_transfer_pair)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { beatPairStep = 1 }) { Text(stringResource(R.string.beat_transfer_cancel)) }
+            },
+        )
+    }
+    if (beatRemoveTarget != null) {
+        AlertDialog(
+            onDismissRequest = { beatRemoveTarget = null },
+            title = { Text(stringResource(R.string.beat_transfer_remove_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    beatManager?.removeDevice(beatRemoveTarget!!)
+                    beatPaired = beatManager?.store?.records() ?: emptyList()
+                    beatRemoveTarget = null
+                }) { Text(stringResource(R.string.beat_transfer_remove)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { beatRemoveTarget = null }) { Text(stringResource(R.string.beat_transfer_cancel)) }
+            },
+        )
+    }
+    beatStatus?.let { msg ->
+        LaunchedEffect(msg) {
+            snackbarHostState.showSnackbar(msg)
+            beatStatus = null
+        }
     }
 
     if (showPulseIntensityDialog) {
@@ -2159,6 +2277,94 @@ fun AppearanceSettings(
                         },
                         onClick = { showBeatStreamHostDialog = true },
                     ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_transfer_title)) },
+                        description = { Text(stringResource(R.string.beat_transfer_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = beatTransferEnabled,
+                                onCheckedChange = { on ->
+                                    onBeatTransferEnabledChange(on)
+                                    if (!on) beatManager?.closePairingWindow()
+                                },
+                            )
+                        },
+                        onClick = {
+                            val next = !beatTransferEnabled
+                            onBeatTransferEnabledChange(next)
+                            if (!next) beatManager?.closePairingWindow()
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_transfer_pair_device)) },
+                        description = {
+                            Text(
+                                when (beatPairStep) {
+                                    1 -> stringResource(R.string.beat_transfer_searching)
+                                    2 -> stringResource(R.string.beat_transfer_enter_code)
+                                    3 -> stringResource(R.string.beat_transfer_code_shown)
+                                    else -> stringResource(R.string.beat_transfer_pair_device)
+                                }
+                            )
+                        },
+                        onClick = {
+                            if (!beatTransferEnabled) onBeatTransferEnabledChange(true)
+                            beatManager?.openPairingWindow()
+                            beatPairStep = 1
+                            beatStatus = null
+                            beatScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val found = beatManager?.discover() ?: emptyList()
+                                beatFound = found
+                                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    if (found.isEmpty()) {
+                                        beatStatus = context.getString(R.string.beat_transfer_no_devices)
+                                        beatPairStep = 0
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_transfer_show_code)) },
+                        description = {
+                            Text(
+                                beatShownCode?.first ?: stringResource(R.string.beat_transfer_show_code)
+                            )
+                        },
+                        onClick = {
+                            if (!beatTransferEnabled) onBeatTransferEnabledChange(true)
+                            beatManager?.openPairingWindow()
+                            beatManager?.mintShownCode()
+                            beatPairStep = 3
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.music_note),
+                        title = { Text(stringResource(R.string.beat_transfer_paired_devices)) },
+                        description = {
+                            Text(
+                                if (beatPaired.isEmpty()) stringResource(R.string.beat_transfer_not_paired)
+                                else beatPaired.joinToString { it.displayName }
+                            )
+                        },
+                        onClick = { },
+                    ),
+                    *beatPaired.map { rec ->
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.music_note),
+                            title = { Text(rec.displayName) },
+                            description = { Text(rec.appType) },
+                            trailingContent = {
+                                TextButton(onClick = { beatRemoveTarget = rec.deviceId }) {
+                                    Text(stringResource(R.string.beat_transfer_remove))
+                                }
+                            },
+                            onClick = { },
+                        )
+                    }.toTypedArray(),
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.gradient),
                         title = { Text(stringResource(R.string.player_background_style)) },

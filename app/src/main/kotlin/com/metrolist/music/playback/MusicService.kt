@@ -562,6 +562,9 @@ class MusicService :
     @Inject
     lateinit var downloadUtil: DownloadUtil
 
+    @Inject
+    lateinit var beatTransferManager: com.metrolist.music.beattransfer.BeatTransferManager
+
     lateinit var player: ExoPlayer
         private set
     private var isRunning = false
@@ -1221,6 +1224,22 @@ class MusicService :
                 }
                 .distinctUntilChanged()
                 .collect { (enabled, host, port) -> BeatStreamer.configure(enabled, host, port) }
+        }
+
+        // Beat transfer (phone-to-phone): receive-service eligibility while enabled.
+        // Registered beside BeatStreamer so a suspended collector cannot starve it.
+        scope.launch {
+            dataStore.data
+                .map { it[com.metrolist.music.constants.BeatTransferEnabledKey] ?: false }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    if (enabled) {
+                        com.metrolist.music.beattransfer.BeatReceiveService.start(this@MusicService)
+                    } else {
+                        beatTransferManager.closePairingWindow()
+                        com.metrolist.music.beattransfer.BeatReceiveService.stop(this@MusicService)
+                    }
+                }
         }
 
         dataStore.data
@@ -5861,6 +5880,8 @@ class MusicService :
         }
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         castConnectionHandler?.release()
+        runCatching { beatTransferManager.closePairingWindow() }
+        runCatching { com.metrolist.music.beattransfer.BeatReceiveService.stop(this) }
         if (dataStore.get(PersistentQueueKey, true)) {
             // Synchronous flush: the debounced path would die with the scope below.
             saveQueueToDisk(immediate = true)
